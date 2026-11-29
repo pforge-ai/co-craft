@@ -19,6 +19,11 @@ CoCraft 内置海岸/沙丘/夜色 SVG、图标和合成氛围音为本轮原创
 
 ## 0.2 新增资源
 
-会话文本使用 MIT 许可的 react-markdown 与 remark-gfm。三张随附摄影由 ImageGen 为 CoCraft 生成，四段声音来自随仓库提供的双声道合成源码。模板与 Signature 素材包的许可随清单保存。用户可从素材详情查看来源和适用许可。[随附摄影和音效许可](../resources/public/studio/LICENSE.md) · [素材包许可](../resources/packs/studio-signature/LICENSE.md)
+会话文本使用 MIT 许可的 react-markdown 与 remark-gfm。三张随附摄影由 ImageGen 为 CoCraft 生成，内置音效与底乐均来自随仓库提供的双声道程序合成源码。模板与 Signature 素材包的许可随清单保存。用户可从素材详情查看来源和适用许可。[随附摄影和音效许可](../resources/public/studio/LICENSE.md) · [素材包许可](../resources/packs/studio-signature/LICENSE.md)
+
+## 0.6.1 扩展内置字体与程序合成音效库
+
+- **12 款离线内置正版开源字体（SIL OFL 1.1）**：包含 6 款中文字体（得意黑 `Smiley Sans`、霞鹜文楷 Lite `LXGW WenKai Lite`、霞鹜新晰黑 `LXGW Neo XiHei`、朱雀仿宋 `Zhuque Fangsong`、站酷快乐体 `ZCOOL KuaiLe`、马善政毛笔楷书 `Ma Shan Zheng`）与 6 款西文/电影/等宽字体（`Inter`、`Space Grotesk`、`Playfair Display`、`Bebas Neue`、`JetBrains Mono`、`Caveat`），以无损 WOFF2 封装存放于 `resources/public/fonts/`，支持个人与商业视频创作及成片导出，完整版权方与协议原文见 [内置字体许可清单](../resources/public/fonts/LICENSE.md)。
+- **33 条 48 kHz / 16-bit 立体声电影级内置音效与底乐**：由随仓自研程序合成脚本 [scripts/create-studio-audio.mjs](../scripts/create-studio-audio.mjs) 离线生成（涵盖转场扫风、冲击重音、交互标注、氛围环境与铺底音乐四大类），零外部第三方采样，详见 [随附摄影和音效许可](../resources/public/studio/LICENSE.md)。
 
 本地发布使用 ad-hoc 签名，产物经过 `codesign --verify --deep --strict`。正式外部分发需使用相应的 Developer ID、Apple 公证及第三方许可。

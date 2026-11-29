@@ -28,21 +28,27 @@ const mime: Record<string, string> = {
   '.ksplat': 'application/octet-stream',
   '.ply': 'application/octet-stream',
   '.json': 'application/json',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff': 'font/woff',
   '.woff2': 'font/woff2',
 };
 
+const ALLOWED_FONT_EXTS = new Set(['.ttf', '.otf', '.woff', '.woff2']);
+
 const buildPreviewCsp = (selfHost: string) =>
-  `default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' ${selfHost} data: blob:; media-src 'self' ${selfHost} blob: data:; connect-src 'self' ${selfHost} blob: data:; font-src 'self' data:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'`;
+  `default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' ${selfHost} data: blob:; media-src 'self' ${selfHost} blob: data:; connect-src 'self' ${selfHost} blob: data:; font-src 'self' ${selfHost} data:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'`;
 
 // Headless Remotion render compositor uses an ephemeral localhost frame-extraction proxy.
 const RENDER_CSP =
-  "default-src 'none'; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' http://127.0.0.1:* http://localhost:* data: blob:; media-src 'self' http://127.0.0.1:* http://localhost:* blob: data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* blob: data:; font-src 'self' data:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'";
+  "default-src 'none'; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' http://127.0.0.1:* http://localhost:* data: blob:; media-src 'self' http://127.0.0.1:* http://localhost:* blob: data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* blob: data:; font-src 'self' http://127.0.0.1:* http://localhost:* data:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'";
 
 export class MediaServer {
   private studioAssets = new Map<string, Asset>();
   private projectAssets = new Map<string, Asset>();
   private projectPath = '';
   private posterDir = '';
+  private fontDirs = { builtinDir: '', userDir: '', projectDir: '' };
   private renderAssets = new Map<string, { asset: Asset; refs: number }>();
   private server: ReturnType<typeof createServer> | null = null;
   private selfHost = '';
@@ -69,6 +75,13 @@ export class MediaServer {
   /** Sets directory for immutable rendered component poster thumbnails. */
   setPosterDir(dir: string) {
     this.posterDir = dir;
+  }
+
+  /** Configures directories served under `fonts/{builtin,user,project}/<file>`. */
+  setFontDirs(opts: { builtinDir?: string; userDir?: string; projectDir?: string }) {
+    if (opts.builtinDir !== undefined) this.fontDirs.builtinDir = opts.builtinDir;
+    if (opts.userDir !== undefined) this.fontDirs.userDir = opts.userDir;
+    if (opts.projectDir !== undefined) this.fontDirs.projectDir = opts.projectDir;
   }
 
   /** Ref-counted registration for in-flight background render jobs or silent component checks. */
@@ -161,6 +174,26 @@ export class MediaServer {
       if (/^[a-zA-Z0-9_-]{6,80}\.png$/.test(name)) {
         const candidate = resolve(this.posterDir, name);
         if (candidate.startsWith(resolve(this.posterDir) + '/')) file = candidate;
+      }
+    } else if (route.startsWith('fonts/')) {
+      const match = route.match(/^fonts\/(builtin|user|project)\/([^/]+)$/);
+      if (match) {
+        const scope = match[1];
+        const name = match[2];
+        const ext = extname(name).toLowerCase();
+        if (ALLOWED_FONT_EXTS.has(ext) && !name.includes('..') && !name.includes('\\')) {
+          const dir =
+            scope === 'builtin'
+              ? this.fontDirs.builtinDir
+              : scope === 'user'
+                ? this.fontDirs.userDir
+                : this.fontDirs.projectDir || (this.projectPath ? resolve(this.projectPath, 'assets', 'fonts') : '');
+          if (dir) {
+            const resolvedDir = resolve(dir);
+            const candidate = resolve(resolvedDir, name);
+            if (candidate.startsWith(resolvedDir + '/')) file = candidate;
+          }
+        }
       }
     } else if (route.startsWith('render/')) {
       const candidate = resolve(this.renderDir, route.slice(7));

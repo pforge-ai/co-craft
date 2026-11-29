@@ -198,14 +198,21 @@ export const AudioWaveformPlayer = React.memo(function AudioWaveformPlayer({
   return (
     <div
       className={`cc-audio-player ${compact ? 'compact' : ''} ${isPlaying ? 'playing' : ''}`}
-      onClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        if (!e.shiftKey && !e.metaKey && !e.ctrlKey) e.stopPropagation();
+      }}
     >
       <button
         type="button"
         className={`cc-audio-play-btn ${isPlaying ? 'playing' : ''}`}
         aria-label={isPlaying ? `暂停试听 ${name}` : `试听 ${name}`}
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={togglePlay}
+        onPointerDown={(e) => {
+          if (!e.shiftKey && !e.metaKey && !e.ctrlKey) e.stopPropagation();
+        }}
+        onClick={(e) => {
+          if (e.shiftKey || e.metaKey || e.ctrlKey) return;
+          togglePlay(e);
+        }}
       >
         {isPlaying ? <Pause size={11} /> : <Play size={11} style={{ marginLeft: 1 }} />}
       </button>
@@ -220,6 +227,7 @@ export const AudioWaveformPlayer = React.memo(function AudioWaveformPlayer({
         aria-valuenow={Math.round(currentSec * 10)}
         draggable={false}
         onPointerDown={(e) => {
+          if (e.shiftKey || e.metaKey || e.ctrlKey) return;
           e.stopPropagation();
           seekToClientX(e.clientX);
           pointerDrag(

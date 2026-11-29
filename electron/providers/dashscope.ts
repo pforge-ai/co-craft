@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ProviderConnection } from '../../src/core/types';
+import { translatePromptForProvider } from '../../src/core/promptRefs';
 import {
   dashscopeSizeFormat,
   mapSizeToAspectRatio,
@@ -283,7 +284,19 @@ export const dashscopeDriver: MediaProviderDriver = {
   },
 
   async submitVideo(req: VideoDriverRequest, http: ProviderHttp): Promise<VideoSubmitResult> {
-    const { provider, model, prompt, params, references, lastFrame, motionVideo, driverAudio, signal } = req;
+    const {
+      provider,
+      model,
+      prompt,
+      params,
+      references,
+      referenceVideos = [],
+      referenceAudios = [],
+      lastFrame,
+      motionVideo,
+      driverAudio,
+      signal,
+    } = req;
     const modelId = model.modelId;
     const lowerId = modelId.toLowerCase();
     const duration = req.seconds || (params.duration ? Number(params.duration) : undefined);
@@ -397,14 +410,16 @@ export const dashscopeDriver: MediaProviderDriver = {
     }
 
     let payload: Record<string, unknown>;
+    let usesOssResolve = false;
 
     if (isDashscopeMediaArrayVideo(modelId)) {
       const isR2V = /-r2v/i.test(lowerId);
       const isWan3 = /^wan3\.0/i.test(lowerId);
       const isKling = /^kling\//i.test(lowerId);
+      const hasMediaRefs = referenceVideos.length > 0 || referenceAudios.length > 0;
       const media: Array<{ type: string; url: string }> = [];
 
-      if (isR2V) {
+      if (isR2V || hasMediaRefs) {
         for (const ref of references) media.push({ type: 'reference_image', url: ref.dataUri });
       } else if (lastFrame || references.length === 1) {
         if (references[0]) media.push({ type: 'first_frame', url: references[0].dataUri });
@@ -414,6 +429,55 @@ export const dashscopeDriver: MediaProviderDriver = {
         }
       } else if (references.length > 1) {
         for (const ref of references) media.push({ type: 'reference_image', url: ref.dataUri });
+      }
+
+      if (hasMediaRefs) {
+        await http.onStage('正在上传多模态参考素材至百炼临时存储');
+        for (let i = 0; i < referenceVideos.length; i++) {
+          const vid = referenceVideos[i];
+          const vidBytes = await readFile(vid.filePath);
+          const vidExt = vid.filePath.toLowerCase().endsWith('.mov')
+            ? '.mov'
+            : vid.filePath.toLowerCase().endsWith('.webm')
+              ? '.webm'
+              : '.mp4';
+          const videoOss = await uploadDashscopeTempOss(
+            provider,
+            modelId,
+            {
+              bytes: vidBytes,
+              fileName: `ref-video-${i + 1}-${vid.assetId}${vidExt}`,
+              mime: vid.mime || 'video/mp4',
+            },
+            http,
+            signal,
+          );
+          media.push({ type: 'reference_video', url: videoOss });
+          usesOssResolve = true;
+        }
+        for (let i = 0; i < referenceAudios.length; i++) {
+          const aud = referenceAudios[i];
+          const audBytes = await readFile(aud.filePath);
+          const audExt = aud.filePath.toLowerCase().endsWith('.mp3')
+            ? '.mp3'
+            : aud.filePath.toLowerCase().endsWith('.m4a')
+              ? '.m4a'
+              : '.wav';
+          const audioOss = await uploadDashscopeTempOss(
+            provider,
+            modelId,
+            {
+              bytes: audBytes,
+              fileName: `ref-audio-${i + 1}-${aud.assetId}${audExt}`,
+              mime: aud.mime || 'audio/wav',
+            },
+            http,
+            signal,
+          );
+          media.push({ type: 'reference_audio', url: audioOss });
+          usesOssResolve = true;
+        }
+        await http.onStage('正在提交全模态视频云端任务');
       }
 
       const rawRes = req.resolution || (req.size && /^(480|720|1080)p$/i.test(req.size.trim()) ? req.size : undefined) || params.resolution;
@@ -435,10 +499,19 @@ export const dashscopeDriver: MediaProviderDriver = {
         else if (!/-i2v/i.test(lowerId)) paramBag.ratio = ratioVal;
       }
 
+      const effectivePrompt = translatePromptForProvider(
+        prompt,
+        isKling ? 'dashscope-kling' : 'dashscope-wan',
+        {
+          imageCount: references.length,
+          videoCount: req.referenceVideos?.length || 0,
+          audioCount: req.referenceAudios?.length || 0,
+        },
+      );
       payload = {
         model: modelId,
         input: {
-          prompt,
+          prompt: effectivePrompt,
           ...(params.negative_prompt ? { negative_prompt: params.negative_prompt } : {}),
           ...(media.length ? { media } : {}),
         },
@@ -483,10 +556,14 @@ export const dashscopeDriver: MediaProviderDriver = {
       };
     }
 
+    const extraHeaders: Record<string, string> = {
+      'X-DashScope-Async': 'enable',
+      ...(usesOssResolve ? { 'X-DashScope-OssResourceResolve': 'enable' } : {}),
+    };
     const data = await http.json(provider, 'services/aigc/video-generation/video-synthesis', payload, {
       signal,
       baseKind: 'native',
-      extraHeaders: { 'X-DashScope-Async': 'enable' },
+      extraHeaders,
     });
     const remoteId = data?.output?.task_id;
     if (typeof remoteId !== 'string' || !remoteId) {

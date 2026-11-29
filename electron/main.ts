@@ -9,6 +9,7 @@ import { OffscreenCaptureService } from './offscreen-capture';
 import { JobService } from './jobs';
 import { AgentHost } from './agents';
 import { studioCatalog } from './studio-media';
+import { listAllFonts } from './fonts';
 import { GenerationService } from './generation';
 import { createDemo } from './demo';
 import { importMedia } from './media';
@@ -71,6 +72,7 @@ async function changed(target: ProjectStore, envelope: ProjectEnvelope) {
   await library.remember(target, false);
   if (store.path === target.path) {
     media.setProjectAssets(envelope.project.assets, target.path);
+    media.setFontDirs({ projectDir: join(target.path, 'assets', 'fonts') });
     emit('project', envelope);
   }
 }
@@ -241,10 +243,19 @@ app
     }
     media = new MediaServer(join(here, 'renderer'), renderDir, process.env.COCRAFT_DEV_URL);
     await media.start();
+    const userFontsDir = join(root, 'Library', 'fonts');
+    await mkdir(userFontsDir, { recursive: true });
+    media.setFontDirs({
+      builtinDir: join(resources, 'public', 'fonts'),
+      userDir: userFontsDir,
+      projectDir: join(store.path, 'assets', 'fonts'),
+    });
+    const listFonts = () =>
+      listAllFonts({ resources, userFontsDir, projectPath: store.path });
     studioMedia = await studioCatalog(resources);
     media.registerStudio(studioMedia);
     media.setProjectAssets((await store.project()).assets, store.path);
-    const offscreenCapture = new OffscreenCaptureService(media, process.env.COCRAFT_DEV_URL);
+    const offscreenCapture = new OffscreenCaptureService(media, process.env.COCRAFT_DEV_URL, listFonts);
     jobs = new JobService(
       root,
       join(here, 'render-worker.mjs'),
@@ -253,6 +264,7 @@ app
       (j) => emit('jobs', j),
       app.isPackaged ? undefined : join(here, '..'),
       offscreenCapture,
+      listFonts,
     );
     await jobs.init();
     system1 = new System1Service(settings, root);
@@ -269,6 +281,7 @@ app
       generation,
       globalVault,
       getStudioMedia: () => studioMedia,
+      listFonts,
       changed: (s, e) => changed(s, e),
       importFiles: (paths, append, seqId) => importFiles(paths, append, seqId),
       getMcpStatus: () => mcpBridge.status(),
@@ -316,7 +329,9 @@ app
       mcpClient,
       system1,
       resources,
+      userFontsDir,
       getStudioMedia: () => studioMedia,
+      listFonts,
       knownStock,
       emit,
       changed,

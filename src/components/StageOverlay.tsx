@@ -1,5 +1,17 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Box, Camera, Clapperboard, Crosshair, Film, Lock, Move, Plus, RotateCcw, Wand2 } from 'lucide-react';
+import {
+  Box,
+  Camera,
+  Clapperboard,
+  Crosshair,
+  Film,
+  Lock,
+  Move,
+  Plus,
+  RotateCcw,
+  RotateCw,
+  Wand2,
+} from 'lucide-react';
 import { evaluateKeyframeTrack, upsertClipKeyframe } from '../core/keyframes';
 import {
   DEFAULT_SPATIAL_BOOKMARKS,
@@ -17,6 +29,8 @@ export interface StageDomBox {
   nh: number;
 }
 
+export type StageGuideMode = 'none' | 'thirds' | 'safe' | 'all';
+
 export interface StageOverlayProps {
   project?: Project;
   sequence: Sequence;
@@ -28,6 +42,11 @@ export interface StageOverlayProps {
   pinMode: boolean;
   activePin?: { x: number; y: number; frame: number };
   domBoxes?: Record<string, StageDomBox>;
+  stageZoom?: number;
+  stagePan?: { x: number; y: number };
+  onStageZoomChange?: (zoom: number) => void;
+  onStagePanChange?: (pan: { x: number; y: number }) => void;
+  guideMode?: StageGuideMode;
   onLiveTransform?: (override: { clipId: string; props: Record<string, unknown> } | null) => void;
   onSelect: (id: string | null) => void;
   onEdit: (name: string, ops: EditOperation[]) => void;
@@ -49,6 +68,12 @@ interface StageBox {
   cy: number;
 }
 
+function normalizeDeg(deg: number): number {
+  let d = ((deg + 180) % 360 + 360) % 360 - 180;
+  if (d === -180) d = 180;
+  return Math.round(d);
+}
+
 function textVisualEm(text: string): number {
   let em = 0;
   for (const ch of text) {
@@ -63,6 +88,13 @@ function isEditableTextClip(clip: Clip): boolean {
   const presetId = String(clip.props.presetId || '');
   if (!presetId) return false;
   return Boolean(getPreset(presetId)?.parameters.some((p) => p.key === 'text'));
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
 
 function computeClipStageBox(
@@ -131,6 +163,35 @@ function computeClipStageBox(
   return { left: cx - width / 2, top: cy - height / 2, width, height, cx, cy };
 }
 
+function renderStageGuides(guideMode: StageGuideMode) {
+  if (guideMode === 'none') return null;
+  const showThirds = guideMode === 'thirds' || guideMode === 'all';
+  const showSafe = guideMode === 'safe' || guideMode === 'all';
+  return (
+    <div className="stage-guides" aria-hidden="true">
+      {showThirds && (
+        <>
+          <i className="stage-guide-third vertical" style={{ left: '33.3333%' }} />
+          <i className="stage-guide-third vertical" style={{ left: '66.6667%' }} />
+          <i className="stage-guide-third horizontal" style={{ top: '33.3333%' }} />
+          <i className="stage-guide-third horizontal" style={{ top: '66.6667%' }} />
+          <span className="stage-guide-crosshair" />
+        </>
+      )}
+      {showSafe && (
+        <>
+          <div className="stage-guide-safe action">
+            <span>90% 动作安全</span>
+          </div>
+          <div className="stage-guide-safe title">
+            <span>80% 标题安全</span>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function StageOverlay({
   project,
   sequence,
@@ -142,6 +203,11 @@ export function StageOverlay({
   pinMode,
   activePin,
   domBoxes,
+  stageZoom = 1,
+  stagePan,
+  onStageZoomChange,
+  onStagePanChange,
+  guideMode = 'none',
   onLiveTransform,
   onSelect,
   onEdit,
@@ -155,17 +221,26 @@ export function StageOverlay({
 }: StageOverlayProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const shiftHeldRef = useRef(false);
+  const zoomRef = useRef(stageZoom);
+  zoomRef.current = stageZoom;
+
   const [bounds, setBounds] = useState({ width: 0, height: 0 });
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [editingClipId, setEditingClipId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
+  const [spacePanReady, setSpacePanReady] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
+
   const [liveTransform, setLiveTransform] = useState<{
     clipId: string;
     x: number;
     y: number;
     scale: number;
-    snapX: boolean;
-    snapY: boolean;
+    rotation: number;
+    isRotating?: boolean;
+    snapLineX?: number | null;
+    snapLineY?: number | null;
   } | null>(null);
   const [liveOrbit, setLiveOrbit] = useState<{
     clipId: string;
@@ -195,6 +270,47 @@ export function StageOverlay({
     };
   }, [measureBounds]);
 
+  // Track Shift modifier for live angle/position snapping and Spacebar for stage panning
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') shiftHeldRef.current = true;
+      if (e.code === 'Space' && onStagePanChange && !isTypingTarget(e.target)) {
+        setSpacePanReady(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') shiftHeldRef.current = false;
+      if (e.code === 'Space') setSpacePanReady(false);
+    };
+    const onBlur = () => {
+      shiftHeldRef.current = false;
+      setSpacePanReady(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [onStagePanChange]);
+
+  // Non-passive Cmd/Ctrl + Wheel stage zoom
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !onStageZoomChange) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const clamped = Math.max(0.25, Math.min(3, Math.round(zoomRef.current * factor * 100) / 100));
+      onStageZoomChange(clamped);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [onStageZoomChange]);
+
   // Re-measure whenever stage transitions from hidden/empty/playing to active paused editing (Review #7).
   useLayoutEffect(() => {
     measureBounds();
@@ -211,6 +327,9 @@ export function StageOverlay({
     sequence.height,
     selectedId,
     pinMode,
+    stageZoom,
+    stagePan?.x,
+    stagePan?.y,
   ]);
 
   useEffect(() => {
@@ -219,6 +338,25 @@ export function StageOverlay({
     }
   }, [playing, scrubbing, selectedId, editingClipId]);
 
+  // Compute fitted stage rectangle inside preview container (honoring optional stageZoom & stagePan)
+  const effectiveW = bounds.width || containerRef.current?.clientWidth || 0;
+  const effectiveH = bounds.height || containerRef.current?.clientHeight || 0;
+  const aspect = sequence.width / Math.max(1, sequence.height);
+  let baseStageW = effectiveW;
+  let baseStageH = effectiveW / aspect;
+  if (baseStageH > effectiveH) {
+    baseStageH = effectiveH;
+    baseStageW = effectiveH * aspect;
+  }
+  const safeZoom = Math.max(0.25, Math.min(3, Number.isFinite(stageZoom) ? stageZoom : 1));
+  const panX = Number.isFinite(stagePan?.x) ? stagePan!.x : 0;
+  const panY = Number.isFinite(stagePan?.y) ? stagePan!.y : 0;
+  const stageW = baseStageW * safeZoom;
+  const stageH = baseStageH * safeZoom;
+  const stageLeft = (effectiveW - stageW) / 2 + panX;
+  const stageTop = (effectiveH - stageH) / 2 + panY;
+  const pxRatio = stageW > 0 ? sequence.width / stageW : 1;
+
   if (playing || scrubbing || sequence.clips.length === 0) {
     return (
       <div
@@ -226,7 +364,16 @@ export function StageOverlay({
         className="stage-overlay"
         style={{ pointerEvents: 'none' }}
         aria-hidden="true"
-      />
+      >
+        {guideMode !== 'none' && stageW > 0 && stageH > 0 && (
+          <div
+            className="stage-viewport"
+            style={{ left: stageLeft, top: stageTop, width: stageW, height: stageH, pointerEvents: 'none' }}
+          >
+            {renderStageGuides(guideMode)}
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -254,30 +401,16 @@ export function StageOverlay({
   const linkedAsset = selectedClip?.assetId ? project?.assets.find((a) => a.id === selectedClip.assetId) : undefined;
   const is3DStage = isSpatialClip(selectedClip, linkedAsset);
 
-  // Compute fitted stage rectangle inside preview container (with live DOM fallback for first paint after empty -> active)
-  const effectiveW = bounds.width || containerRef.current?.clientWidth || 0;
-  const effectiveH = bounds.height || containerRef.current?.clientHeight || 0;
-  const aspect = sequence.width / sequence.height;
-  let stageW = effectiveW;
-  let stageH = effectiveW / aspect;
-  if (stageH > effectiveH) {
-    stageH = effectiveH;
-    stageW = effectiveH * aspect;
-  }
-  const stageLeft = (effectiveW - stageW) / 2;
-  const stageTop = (effectiveH - stageH) / 2;
-  const pxRatio = stageW > 0 ? sequence.width / stageW : 1;
-
   const boxForClip = (c: Clip): StageBox => {
     const measured = domBoxes?.[c.id];
-    if (measured && stageW > 0 && stageH > 0) {
+    const isLive = Boolean(liveTransform && liveTransform.clipId === c.id);
+    if (measured && !isLive && stageW > 0 && stageH > 0) {
       const left = measured.nx * stageW;
       const top = measured.ny * stageH;
       const width = Math.max(20, measured.nw * stageW);
       const height = Math.max(16, measured.nh * stageH);
       return { left, top, width, height, cx: left + width / 2, cy: top + height / 2 };
     }
-    const isLive = Boolean(liveTransform && liveTransform.clipId === c.id);
     return computeClipStageBox(
       c,
       stageW,
@@ -300,6 +433,55 @@ export function StageOverlay({
       }
     }
     return hits;
+  };
+
+  // Supports both middle-button (button === 1) and Space + left-button stage panning
+  const beginStagePan = (e: React.PointerEvent<HTMLElement>) => {
+    if (!onStagePanChange) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origPanX = panX;
+    const origPanY = panY;
+    const pointerId = e.pointerId;
+    const shield = document.createElement('div');
+    shield.className = 'pointer-drag-shield';
+    shield.style.cursor = 'grabbing';
+    shield.setAttribute('aria-hidden', 'true');
+    document.body.append(shield);
+    document.body.dataset.resizing = 'true';
+    setIsPanning(true);
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onEnd, true);
+      window.removeEventListener('pointercancel', onEnd, true);
+      window.removeEventListener('blur', finish);
+      shield.remove();
+      delete document.body.dataset.resizing;
+      setIsPanning(false);
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      onStagePanChange({
+        x: Math.round(origPanX + (ev.clientX - startX)),
+        y: Math.round(origPanY + (ev.clientY - startY)),
+      });
+    };
+    const onEnd = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      finish();
+    };
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onEnd, true);
+    window.addEventListener('pointercancel', onEnd, true);
+    window.addEventListener('blur', finish);
+    cleanupRef.current?.();
+    cleanupRef.current = finish;
   };
 
   const beginMove = (e: React.PointerEvent<HTMLElement>, clip: Clip) => {
@@ -381,9 +563,27 @@ export function StageOverlay({
       );
       return;
     }
+
     const origX = Math.round(evaluateKeyframeTrack(clip.keyframes?.x, localFrame, Number(clip.props.x || 0)));
     const origY = Math.round(evaluateKeyframeTrack(clip.keyframes?.y, localFrame, Number(clip.props.y || 0)));
     const origScale = evaluateKeyframeTrack(clip.keyframes?.scale, localFrame, Number(clip.props.scale || 1));
+    const origRot = Math.round(
+      evaluateKeyframeTrack(clip.keyframes?.rotation, localFrame, Number(clip.props.rotation || 0)),
+    );
+    const origBox = boxForClip(clip);
+
+    // Build multi-element + canvas thirds & center snap targets (in normalized 0..1 stage space)
+    const vTargets: number[] = [0.5, 1 / 3, 2 / 3];
+    const hTargets: number[] = [0.5, 1 / 3, 2 / 3];
+    if (stageW > 0 && stageH > 0) {
+      for (const other of visibleAtFrame) {
+        if (other.id === clip.id) continue;
+        const ob = boxForClip(other);
+        vTargets.push(ob.left / stageW, ob.cx / stageW, (ob.left + ob.width) / stageW);
+        hTargets.push(ob.top / stageH, ob.cy / stageH, (ob.top + ob.height) / stageH);
+      }
+    }
+
     let nextX = origX;
     let nextY = origY;
     let moved = false;
@@ -393,16 +593,71 @@ export function StageOverlay({
       (cx, cy) => {
         if (Math.hypot(cx - startClientX, cy - startClientY) > 2) moved = true;
         if (!moved) return;
-        let rawX = Math.round(origX + (cx - startClientX) * pxRatio);
-        let rawY = Math.round(origY + (cy - startClientY) * pxRatio);
-        const snapThreshold = Math.max(8, Math.round(6 * pxRatio));
-        const snapX = !e.shiftKey && Math.abs(rawX) <= snapThreshold;
-        const snapY = !e.shiftKey && Math.abs(rawY) <= snapThreshold;
-        if (snapX) rawX = 0;
-        if (snapY) rawY = 0;
+        const dxStage = cx - startClientX;
+        const dyStage = cy - startClientY;
+        let rawX = Math.round(origX + dxStage * pxRatio);
+        let rawY = Math.round(origY + dyStage * pxRatio);
+        let snapLineX: number | null = null;
+        let snapLineY: number | null = null;
+
+        if (!shiftHeldRef.current && stageW > 0 && stageH > 0) {
+          const snapPx = 6;
+          // Check left / center / right of dragged box against all vertical targets
+          const candBoxLeft = origBox.left + dxStage;
+          const candBoxCx = origBox.cx + dxStage;
+          const candBoxRight = candBoxLeft + origBox.width;
+          let bestDistX = snapPx + 1;
+          let bestAdjustStageX = 0;
+          for (const vt of vTargets) {
+            const targetPx = vt * stageW;
+            for (const edgePx of [candBoxCx, candBoxLeft, candBoxRight]) {
+              const dist = Math.abs(targetPx - edgePx);
+              if (dist <= snapPx && dist < bestDistX) {
+                bestDistX = dist;
+                bestAdjustStageX = targetPx - edgePx;
+                snapLineX = vt;
+              }
+            }
+          }
+          if (snapLineX !== null) {
+            rawX = Math.round(origX + (dxStage + bestAdjustStageX) * pxRatio);
+            if (Math.abs(rawX) <= 2 && Math.abs(snapLineX - 0.5) < 0.001) rawX = 0;
+          }
+
+          // Check top / center / bottom of dragged box against all horizontal targets
+          const candBoxTop = origBox.top + dyStage;
+          const candBoxCy = origBox.cy + dyStage;
+          const candBoxBottom = candBoxTop + origBox.height;
+          let bestDistY = snapPx + 1;
+          let bestAdjustStageY = 0;
+          for (const ht of hTargets) {
+            const targetPx = ht * stageH;
+            for (const edgePx of [candBoxCy, candBoxTop, candBoxBottom]) {
+              const dist = Math.abs(targetPx - edgePx);
+              if (dist <= snapPx && dist < bestDistY) {
+                bestDistY = dist;
+                bestAdjustStageY = targetPx - edgePx;
+                snapLineY = ht;
+              }
+            }
+          }
+          if (snapLineY !== null) {
+            rawY = Math.round(origY + (dyStage + bestAdjustStageY) * pxRatio);
+            if (Math.abs(rawY) <= 2 && Math.abs(snapLineY - 0.5) < 0.001) rawY = 0;
+          }
+        }
+
         nextX = rawX;
         nextY = rawY;
-        setLiveTransform({ clipId: clip.id, x: nextX, y: nextY, scale: origScale, snapX, snapY });
+        setLiveTransform({
+          clipId: clip.id,
+          x: nextX,
+          y: nextY,
+          scale: origScale,
+          rotation: origRot,
+          snapLineX,
+          snapLineY,
+        });
         onLiveTransform?.({ clipId: clip.id, props: { x: nextX, y: nextY } });
       },
       () => {
@@ -438,6 +693,9 @@ export function StageOverlay({
     const origX = Math.round(evaluateKeyframeTrack(clip.keyframes?.x, localFrame, Number(clip.props.x || 0)));
     const origY = Math.round(evaluateKeyframeTrack(clip.keyframes?.y, localFrame, Number(clip.props.y || 0)));
     const origScale = evaluateKeyframeTrack(clip.keyframes?.scale, localFrame, Number(clip.props.scale || 1));
+    const origRot = Math.round(
+      evaluateKeyframeTrack(clip.keyframes?.rotation, localFrame, Number(clip.props.rotation || 0)),
+    );
     let nextScale = origScale;
     cleanupRef.current?.();
     cleanupRef.current = pointerDrag(
@@ -447,15 +705,16 @@ export function StageOverlay({
         const dy = (cy - startClientY) * signY;
         const delta = (dx + dy) / Math.max(120, stageW * 0.45);
         let candidate = Math.max(0.15, Math.min(4, Math.round((origScale + delta) * 100) / 100));
-        if (!e.shiftKey && Math.abs(candidate - 1) <= 0.03) candidate = 1;
+        if (!shiftHeldRef.current && Math.abs(candidate - 1) <= 0.03) candidate = 1;
         nextScale = candidate;
         setLiveTransform({
           clipId: clip.id,
           x: origX,
           y: origY,
           scale: nextScale,
-          snapX: false,
-          snapY: false,
+          rotation: origRot,
+          snapLineX: null,
+          snapLineY: null,
         });
         onLiveTransform?.({ clipId: clip.id, props: { scale: nextScale } });
       },
@@ -482,6 +741,77 @@ export function StageOverlay({
     );
   };
 
+  const beginRotate = (e: React.PointerEvent<HTMLElement>, clip: Clip, box: StageBox) => {
+    e.stopPropagation();
+    if (clip.locked) return;
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const localFrame = Math.max(0, Math.min(Math.max(0, clip.duration - 1), frame - clip.start));
+    const centerClientX = rect.left + stageLeft + box.cx;
+    const centerClientY = rect.top + stageTop + box.cy;
+    const startAngle = Math.atan2(e.clientY - centerClientY, e.clientX - centerClientX);
+
+    const origX = Math.round(evaluateKeyframeTrack(clip.keyframes?.x, localFrame, Number(clip.props.x || 0)));
+    const origY = Math.round(evaluateKeyframeTrack(clip.keyframes?.y, localFrame, Number(clip.props.y || 0)));
+    const origScale = evaluateKeyframeTrack(clip.keyframes?.scale, localFrame, Number(clip.props.scale || 1));
+    const origRot = normalizeDeg(
+      evaluateKeyframeTrack(clip.keyframes?.rotation, localFrame, Number(clip.props.rotation || 0)),
+    );
+    let nextRot = origRot;
+
+    cleanupRef.current?.();
+    cleanupRef.current = pointerDrag(
+      e,
+      (cx, cy) => {
+        const curAngle = Math.atan2(cy - centerClientY, cx - centerClientX);
+        const deltaDeg = ((curAngle - startAngle) * 180) / Math.PI;
+        let candidate = normalizeDeg(origRot + deltaDeg);
+        if (shiftHeldRef.current) {
+          candidate = normalizeDeg(Math.round(candidate / 15) * 15);
+        } else {
+          for (const anchor of [0, 90, -90, 180]) {
+            if (Math.abs(candidate - anchor) <= 3) {
+              candidate = anchor;
+              break;
+            }
+          }
+        }
+        nextRot = candidate;
+        setLiveTransform({
+          clipId: clip.id,
+          x: origX,
+          y: origY,
+          scale: origScale,
+          rotation: nextRot,
+          isRotating: true,
+          snapLineX: null,
+          snapLineY: null,
+        });
+        onLiveTransform?.({ clipId: clip.id, props: { rotation: nextRot } });
+      },
+      () => {
+        setLiveTransform(null);
+        if (nextRot !== origRot) {
+          const changes: Partial<Clip> = { props: { rotation: nextRot } };
+          if (clip.keyframes?.rotation?.length) {
+            changes.keyframes = upsertClipKeyframe(clip.keyframes, 'rotation', localFrame, nextRot);
+          }
+          onEdit(`旋转画面「${clip.name}」至 ${nextRot}°`, [
+            {
+              type: 'updateClip',
+              sequenceId: sequence.id,
+              clipId: clip.id,
+              changes,
+            },
+          ]);
+        } else {
+          onLiveTransform?.(null);
+        }
+      },
+      'grabbing',
+    );
+  };
+
   const getLocalCoords = (clientX: number, clientY: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return { lx: -1, ly: -1 };
@@ -492,8 +822,15 @@ export function StageOverlay({
   };
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (stageW <= 0 || stageH <= 0 || pinMode) return;
-    if ((e.target as HTMLElement).closest('.stage-gizmo-badge, .stage-handle, .stage-inline-editor')) return;
+    // Middle mouse or Space + left mouse pans the preview stage when handler is supplied
+    if (onStagePanChange && (e.button === 1 || (e.button === 0 && spacePanReady))) {
+      beginStagePan(e);
+      return;
+    }
+
+    if (e.button !== 0 || stageW <= 0 || stageH <= 0 || pinMode) return;
+    if ((e.target as HTMLElement).closest('.stage-gizmo-badge, .stage-handle, .stage-rot-handle, .stage-inline-editor'))
+      return;
     if (editingClipId) return;
 
     const { lx, ly } = getLocalCoords(e.clientX, e.clientY);
@@ -533,7 +870,7 @@ export function StageOverlay({
   };
 
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (pinMode || stageW <= 0 || stageH <= 0) return;
+    if (pinMode || stageW <= 0 || stageH <= 0 || spacePanReady) return;
     const { lx, ly } = getLocalCoords(e.clientX, e.clientY);
     const hits = hitTestClips(lx, ly);
     const target = hits.find(isEditableTextClip);
@@ -563,6 +900,7 @@ export function StageOverlay({
   const activeX = isLive ? liveTransform!.x : Number(selectedClip?.props.x || 0);
   const activeY = isLive ? liveTransform!.y : Number(selectedClip?.props.y || 0);
   const activeScale = isLive ? liveTransform!.scale : Number(selectedClip?.props.scale || 1);
+  const activeRot = isLive ? liveTransform!.rotation : Math.round(Number(selectedClip?.props.rotation || 0));
   const activeYaw = isOrbitLive ? liveOrbit!.yaw : Number(selectedClip?.props.cameraYaw || 0);
   const activePitch = isOrbitLive ? liveOrbit!.pitch : Number(selectedClip?.props.cameraPitch || 0);
 
@@ -575,10 +913,10 @@ export function StageOverlay({
   return (
     <div
       ref={containerRef}
-      className={`stage-overlay ${pinMode ? 'pin-mode' : ''}`}
+      className={`stage-overlay ${pinMode ? 'pin-mode' : ''} ${spacePanReady ? 'pan-ready' : ''} ${isPanning ? 'panning' : ''}`}
       onPointerDown={handleStagePointerDown}
       onPointerMove={(e) => {
-        if (stageW <= 0 || stageH <= 0 || pinMode || editingClipId) return;
+        if (stageW <= 0 || stageH <= 0 || pinMode || editingClipId || spacePanReady || isPanning) return;
         const { lx, ly } = getLocalCoords(e.clientX, e.clientY);
         const hits = hitTestClips(lx, ly);
         setHoveredId(hits[0]?.id ?? null);
@@ -586,6 +924,9 @@ export function StageOverlay({
       onPointerLeave={() => setHoveredId(null)}
       onClick={handleStageClick}
       onDoubleClick={handleStageDoubleClick}
+      onAuxClick={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
       aria-label="预览舞台直接操控层"
     >
       {stageW > 0 && stageH > 0 && (
@@ -593,8 +934,20 @@ export function StageOverlay({
           className="stage-viewport"
           style={{ left: stageLeft, top: stageTop, width: stageW, height: stageH }}
         >
-          {liveTransform?.snapX && <i className="stage-snap-line vertical" />}
-          {liveTransform?.snapY && <i className="stage-snap-line horizontal" />}
+          {renderStageGuides(guideMode)}
+
+          {liveTransform?.snapLineX != null && (
+            <i
+              className="stage-snap-line vertical"
+              style={{ left: `${(liveTransform.snapLineX * 100).toFixed(3)}%` }}
+            />
+          )}
+          {liveTransform?.snapLineY != null && (
+            <i
+              className="stage-snap-line horizontal"
+              style={{ top: `${(liveTransform.snapLineY * 100).toFixed(3)}%` }}
+            />
+          )}
 
           {activePin && activePin.frame === frame && (
             <div
@@ -626,6 +979,7 @@ export function StageOverlay({
                 top: selectedBox.top,
                 width: selectedBox.width,
                 height: selectedBox.height,
+                transform: !is3DStage && isLive && liveTransform?.isRotating ? `rotate(${activeRot}deg)` : undefined,
               }}
             >
               <div
@@ -641,9 +995,10 @@ export function StageOverlay({
                     {Math.round(activePitch)}°{isOrbitLive ? '' : ' · 拖转 / ⇧平移'}
                   </small>
                 ) : (
-                  (activeX !== 0 || activeY !== 0 || activeScale !== 1) && (
+                  (activeX !== 0 || activeY !== 0 || activeScale !== 1 || activeRot !== 0) && (
                     <small>
                       {activeX},{activeY} · {Math.round(activeScale * 100)}%
+                      {activeRot !== 0 ? ` · ${activeRot}°` : ''}
                     </small>
                   )
                 )}
@@ -654,11 +1009,11 @@ export function StageOverlay({
                       activeX !== 0 ||
                       activeY !== 0 ||
                       activeScale !== 1
-                    : activeX !== 0 || activeY !== 0 || activeScale !== 1) && (
+                    : activeX !== 0 || activeY !== 0 || activeScale !== 1 || activeRot !== 0) && (
                     <button
                       type="button"
                       className="stage-gizmo-reset"
-                      title={is3DStage ? '重置三维视角与变换' : '重置位置与缩放'}
+                      title={is3DStage ? '重置三维视角与变换' : '重置位置、缩放与旋转'}
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -673,13 +1028,14 @@ export function StageOverlay({
                                     x: 0,
                                     y: 0,
                                     scale: 1,
+                                    rotation: 0,
                                     cameraYaw: 0,
                                     cameraPitch: 0,
                                     cameraPanX: 0,
                                     cameraPanY: 0,
                                     cameraDistance: 1,
                                   }
-                                : { x: 0, y: 0, scale: 1 },
+                                : { x: 0, y: 0, scale: 1, rotation: 0 },
                             },
                           },
                         ]);
@@ -873,6 +1229,20 @@ export function StageOverlay({
               )}
               {!selectedClip.locked && !is3DStage && (
                 <>
+                  <span className="stage-rot-stem" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="stage-rot-handle"
+                    aria-label={`旋转「${selectedClip.name}」`}
+                    title={`旋转 ${activeRot}°（拖拽旋转，按住 Shift 吸附 15°）`}
+                    onPointerDown={(e) => beginRotate(e, selectedClip, selectedBox)}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <RotateCw size={8} />
+                  </button>
+                  {isLive && liveTransform?.isRotating && (
+                    <div className="stage-rot-hud">{activeRot}°</div>
+                  )}
                   <span
                     className="stage-handle nw"
                     onPointerDown={(e) => beginScale(e, selectedClip, -1, -1)}

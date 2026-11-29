@@ -22,15 +22,23 @@ export const CanvasGhostCard = React.memo(function CanvasGhostCard({
   const kindLabel = isAudio ? 'AI 配音' : isVideo ? 'AI 视频' : 'AI 图像';
   const hasLastFrame = Boolean(job.canvas?.lastFrameAssetId);
   const refCount = job.canvas?.referenceAssetIds?.length || 0;
-  const modeTag = hasLastFrame
-    ? '首尾帧'
-    : refCount >= 2
-      ? `${refCount} 图参考`
-      : refCount === 1
-        ? isVideo
-          ? '图生视频'
-          : '图生图'
-        : '';
+  const refVideoCount = job.canvas?.referenceVideoAssetIds?.length || 0;
+  const modelTag = job.name.includes('·')
+    ? job.name.split('·')[1]?.split(/[（(]/)[0]?.trim().slice(0, 16) || ''
+    : '';
+  const modeTag =
+    modelTag ||
+    (refVideoCount > 0
+      ? '参考生视频'
+      : hasLastFrame
+        ? '首尾帧'
+        : refCount >= 2
+          ? `${refCount} 图参考`
+          : refCount === 1
+            ? isVideo
+              ? '图生视频'
+              : '图生图'
+            : '');
 
   return (
     <div

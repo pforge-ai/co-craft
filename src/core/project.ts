@@ -214,13 +214,22 @@ export function validateProject(p: Project): void {
       if (c.kind === 'code' && (!c.componentId || !components.has(c.componentId)))
         throw new Error('代码组件不存在');
       const a = p.assets.find((a) => a.id === c.assetId);
-      if (
-        a &&
-        (a.kind === 'video' || a.kind === 'audio') &&
-        a.duration > 0 &&
-        c.sourceIn + c.duration > Math.ceil(a.duration * s.fps) + 1
-      )
-        throw new Error(`「${c.name}」超出了原素材时长`);
+      if (a && (a.kind === 'video' || a.kind === 'audio') && a.duration > 0) {
+        const assetFrames = Math.ceil(a.duration * s.fps) + 1;
+        const isFrozen = c.props?.freezeFrame !== undefined && Number.isFinite(Number(c.props.freezeFrame));
+        if (isFrozen) {
+          if (Number(c.props.freezeFrame) < 0 || Number(c.props.freezeFrame) > assetFrames) {
+            throw new Error(`「${c.name}」的定格帧超出了原素材范围`);
+          }
+        } else {
+          const rawRate = Number(c.props?.playbackRate ?? 1);
+          const rate = Number.isFinite(rawRate) && rawRate > 0 ? Math.max(0.25, Math.min(4, rawRate)) : 1;
+          const consumedSourceFrames = Math.floor(c.duration * rate);
+          if (c.sourceIn + consumedSourceFrames > assetFrames) {
+            throw new Error(`「${c.name}」超出了原素材时长`);
+          }
+        }
+      }
     }
   }
 }
@@ -438,6 +447,7 @@ export function applyOperations(
         'canvasHiddenNodeIds',
         'canvasGenerators',
         'canvasCollapsedZones',
+        'fonts',
       ]);
       Object.assign(p, op.changes);
       continue;
@@ -736,6 +746,9 @@ export function applyOperations(
         'fps',
         'background',
         'tracks',
+        'markers',
+        'inFrame',
+        'outFrame',
         'mutedTracks',
         'soloTracks',
         'mutedVideoAudio',

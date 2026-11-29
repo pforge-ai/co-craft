@@ -9,7 +9,7 @@ import type { SettingsStore } from '../settings';
 import type { Library, ProjectStore } from '../store';
 import type { System1Service } from '../system1';
 import type { GlobalVault } from '../vault';
-import type { Asset, ProjectEnvelope, SkillInfo, StockVideo } from '../../src/core/types';
+import type { Asset, FontEntry, ProjectEnvelope, SkillInfo, StockVideo } from '../../src/core/types';
 
 export interface IpcContext {
   getWin: () => BrowserWindow;
@@ -26,7 +26,9 @@ export interface IpcContext {
   mcpClient: McpClientManager;
   system1: System1Service;
   resources: string;
+  userFontsDir: string;
   getStudioMedia: () => Asset[];
+  listFonts: () => Promise<FontEntry[]>;
   knownStock: Map<number, StockVideo>;
   emit: (channel: string, data: unknown) => void;
   changed: (target: ProjectStore, envelope: ProjectEnvelope) => Promise<void>;

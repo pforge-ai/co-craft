@@ -1,4 +1,5 @@
 import { newClip } from './project';
+import { COLOR_LOOK_PRESETS, STICKER_CATALOG } from './creativeCatalog';
 import type { Clip, Project, StyleTokens, TransitionType, VaultItem } from './types';
 
 export const BUILT_IN_STYLES: VaultItem[] = [
@@ -154,18 +155,47 @@ export function resolveProjectStyle(project?: Project): StyleTokens | undefined 
   return undefined;
 }
 
+export type TransitionCategory = 'basic' | 'motion' | 'shape' | 'cinema';
+
+export const TRANSITION_CATEGORY_LABELS: Record<TransitionCategory | 'all', string> = {
+  all: '全部转场',
+  basic: '基础过渡',
+  motion: '运镜动感',
+  shape: '几何划像',
+  cinema: '电影光学',
+};
+
 export const BUILT_IN_TRANSITIONS: {
   id: TransitionType;
   name: string;
+  category: TransitionCategory;
   description: string;
   defaultSeconds: number;
 }[] = [
-  { id: 'dissolve', name: '叠化过渡', description: '平滑透明度叠加淡入画面', defaultSeconds: 0.6 },
-  { id: 'fade', name: '黑场淡入', description: '经由纯黑转场揭示下一镜', defaultSeconds: 0.6 },
-  { id: 'slide-left', name: '平滑推入', description: '由右侧横向切入当前画幅', defaultSeconds: 0.5 },
-  { id: 'zoom-in', name: '镜头推近', description: '微妙推镜缩放聚焦入场', defaultSeconds: 0.5 },
-  { id: 'blur', name: '柔焦过渡', description: '高光失焦至清晰锐利焦点', defaultSeconds: 0.6 },
-  { id: 'wipe', name: '线性擦除', description: '硬边划像揭示后续画面', defaultSeconds: 0.5 },
+  // Basic (4)
+  { id: 'dissolve', name: '叠化过渡', category: 'basic', description: '经典真 A/B 平滑透明度叠化融合', defaultSeconds: 0.6 },
+  { id: 'fade', name: '黑场淡入', category: 'basic', description: '经由纯黑 Dip-to-Black 揭示下一镜', defaultSeconds: 0.6 },
+  { id: 'fade-white', name: '闪白过渡', category: 'basic', description: '经由柔和纯白 Dip-to-White 衔接回忆或转折', defaultSeconds: 0.5 },
+  { id: 'blur', name: '柔焦过渡', category: 'basic', description: '镜头失焦虚化后再重新锐利对焦', defaultSeconds: 0.6 },
+  // Motion (7)
+  { id: 'slide-left', name: '平滑推入', category: 'motion', description: '下一镜由右侧横向推入并带出前一镜', defaultSeconds: 0.5 },
+  { id: 'slide-right', name: '向右推入', category: 'motion', description: '下一镜由左侧横向推入画幅', defaultSeconds: 0.5 },
+  { id: 'slide-up', name: '向上推入', category: 'motion', description: '由下方垂直上推切换场景', defaultSeconds: 0.5 },
+  { id: 'slide-down', name: '向下推入', category: 'motion', description: '由上方垂直下推切换场景', defaultSeconds: 0.5 },
+  { id: 'zoom-in', name: '镜头推近', category: 'motion', description: '前镜推近放大、后镜无缝缩放衔接', defaultSeconds: 0.5 },
+  { id: 'zoom-out', name: '镜头拉远', category: 'motion', description: '前镜收缩远离、后镜从大画幅拉远落位', defaultSeconds: 0.5 },
+  { id: 'spin-zoom', name: '旋转冲镜', category: 'motion', description: '带动态模糊的高速旋转变焦冲镜转场', defaultSeconds: 0.5 },
+  // Shape (6)
+  { id: 'wipe', name: '线性擦除', category: 'shape', description: '从左至右利落划像揭示后续画面', defaultSeconds: 0.5 },
+  { id: 'wipe-up', name: '自下擦除', category: 'shape', description: '由底部向上垂直划像揭示新画面', defaultSeconds: 0.5 },
+  { id: 'iris-circle', name: '圆形光圈', category: 'shape', description: '中心圆形虹膜平滑扩张揭示下一镜', defaultSeconds: 0.6 },
+  { id: 'diamond-wipe', name: '菱形划像', category: 'shape', description: '几何菱形窗口由中心向外展开切镜', defaultSeconds: 0.6 },
+  { id: 'blinds', name: '百叶窗格', category: 'shape', description: '多条竖向百叶窗格同步翻开切换画面', defaultSeconds: 0.6 },
+  { id: 'split-open', name: '对开揭幕', category: 'shape', description: '从画幅中线向左右两侧对称揭开帷幕', defaultSeconds: 0.6 },
+  // Cinema (3)
+  { id: 'glitch', name: '故障信号', category: 'cinema', description: '帧确定性水平切片抖动与 RGB 色移故障切换', defaultSeconds: 0.4 },
+  { id: 'film-burn', name: '胶片烧灼', category: 'cinema', description: '暖琥珀高光胶片过曝烧灼光学转场', defaultSeconds: 0.7 },
+  { id: 'light-flash', name: '光学闪切', category: 'cinema', description: '高能镜头炫光闪白切镜，适合节奏卡点', defaultSeconds: 0.45 },
 ];
 
 export type PresetCategory = 'titles' | 'captions' | 'graphics' | 'stages' | 'backgrounds';
@@ -945,6 +975,89 @@ export const presetCatalog: PresetDefinition[] = [
       { key: 'showRing', label: '显示光标聚光环', type: 'boolean' },
       accent,
       surface,
+    ],
+  }),
+  define({
+    id: 'adjustment-layer',
+    name: '调整图层 · 全轨调色/电影质感',
+    category: 'backgrounds',
+    kind: 'shape',
+    durationSeconds: 6,
+    description: '放置在叠加轨上，非破坏性统一为下方所有视频与图文图层施加电影调色、光影对比、颗粒暗角与宽银幕黑边。',
+    keywords: ['调整图层', '调色', '电影质感', '滤镜', 'LUT', '黑边', '颗粒', '暗角', 'adjustment'],
+    defaultProps: {
+      template: 'adjustment',
+      surface: 'transparent',
+      colorLook: 'cinema-teal-orange',
+      colorLookIntensity: 70,
+      brightness: 0,
+      contrast: 8,
+      saturation: 6,
+      temperature: 0,
+      blur: 0,
+      vignette: 22,
+      filmGrain: 14,
+      letterbox: 0,
+      scanlines: 0,
+      lightLeak: 0,
+      bloom: 0,
+      rgbSplit: 0,
+      accent: '#f59e0b',
+    },
+    parameters: [
+      {
+        key: 'colorLook',
+        label: '电影调色 Look',
+        type: 'select',
+        options: [
+          { value: 'none', label: '无（仅自定义调节）' },
+          ...COLOR_LOOK_PRESETS.map((look) => ({ value: look.id, label: look.name })),
+        ],
+      },
+      amount('colorLookIntensity', '调色强度 (%)', 100),
+      { key: 'brightness', label: '亮度', type: 'number', min: -60, max: 60, step: 1 },
+      { key: 'contrast', label: '对比度', type: 'number', min: -60, max: 60, step: 1 },
+      { key: 'saturation', label: '饱和度', type: 'number', min: -100, max: 100, step: 1 },
+      { key: 'temperature', label: '色温', type: 'number', min: -100, max: 100, step: 1 },
+      { key: 'blur', label: '柔焦模糊 (px)', type: 'number', min: 0, max: 24, step: 0.5 },
+      amount('vignette', '电影暗角', 100),
+      amount('filmGrain', '胶片颗粒', 100),
+      { key: 'letterbox', label: '宽银幕黑边 (%)', type: 'number', min: 0, max: 18, step: 0.5 },
+      amount('bloom', '高光柔辉 (Bloom)', 100),
+      amount('lightLeak', '胶片漏光', 100),
+      amount('scanlines', '复古扫描线', 100),
+      amount('rgbSplit', '边缘色散', 100),
+    ],
+  }),
+  define({
+    id: 'sticker-overlay',
+    name: '矢量贴纸与手绘标注',
+    category: 'graphics',
+    kind: 'shape',
+    durationSeconds: 4,
+    description: '内置 18 款参数化矢量贴纸、RoughJS 手绘箭头红圈与 REC 摄影机 HUD，自由换色改字且导出零闪烁。',
+    keywords: ['贴纸', '标注', '手绘', '箭头', '红圈', 'HUD', '气泡', '进度条', '倒计时', 'sticker'],
+    defaultProps: {
+      stickerId: 'arrow-sketch',
+      text: '重点看这里',
+      color: '#ef4444',
+      accent: '#fde047',
+      strokeWidth: 4,
+      animated: true,
+      surface: 'transparent',
+    },
+    parameters: [
+      {
+        key: 'stickerId',
+        label: '贴纸 / 标注样式',
+        type: 'select',
+        options: STICKER_CATALOG.map((item) => ({ value: item.id, label: item.name })),
+      },
+      { key: 'text', label: '角标 / 气泡文案', type: 'text' },
+      { key: 'color', label: '主色', type: 'color' },
+      accent,
+      { key: 'strokeWidth', label: '线条粗细', type: 'number', min: 1, max: 14, step: 0.5 },
+      { key: 'animated', label: '启用入场动效', type: 'boolean' },
     ],
   }),
 ];

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { uid } from '../../src/core/project';
+import { chatEndpoint } from '../generation';
 import { findFreeCanvasPlacement } from '../../src/lib/canvasLayout';
 import type { EditOperation, VaultItem } from '../../src/core/types';
 import { binary, importMedia, parseSilenceDetectLog, run } from '../media';
@@ -334,5 +335,126 @@ export const assetOpsIpcHandlers: IpcHandlerMap = {
     });
     await ctx.changed(target, envelope);
     return { envelope, vaultItem: textItem };
+  },
+  'prompt.polish': async (arg, ctx) => {
+    const use: 'image' | 'video' = arg?.use === 'image' ? 'image' : 'video';
+    const draft = String(arg?.draft || '').trim();
+    const refs = Array.isArray(arg?.refs)
+      ? (arg.refs as Array<{
+          token?: string;
+          kind?: string;
+          label?: string;
+          slot?: string;
+          is3DPrevis?: boolean;
+        }>)
+      : [];
+    const targetStore = ctx.getStore();
+    const proj = await targetStore.project();
+    const { model, provider } = await ctx.settings.resolve('agent', arg?.modelId, proj.modelDefaults);
+
+    const refLines = refs.length
+      ? refs
+          .map(
+            (r) =>
+              `- ${r.token || ''}（类型：${r.kind === 'video' ? (r.is3DPrevis ? '3D预演视频' : '参考视频') : r.kind === 'audio' ? '参考音频' : '参考图片'}${r.slot ? `，用途：${r.slot}` : ''}，素材名：${r.label || '未命名'}）`,
+          )
+          .join('\n')
+      : '（无挂载参考素材）';
+
+    const systemMsg = [
+      `你是专业影视导演与 AI ${use === 'video' ? '视频' : '图像'}提示词专家。`,
+      '请根据用户已挂载的参考素材清单和简短意图，改写为一段 1–3 句、画面具体、可直接喂给最新多模态生成模型的中文提示词。',
+      '硬性规则：',
+      '1. 如果清单中存在 @图1 / @视频1 / @音频1 等编号标签，必须在提示词中准确使用这些原始 @ 标签明确指代每个素材的作用（例如运镜、主体、场景、风格或音频节奏）。',
+      '2. 若存在「3D预演视频」，明确说明保留其镜头运动轨迹、景别与空间结构，并补足写实材质、光影、氛围细节。',
+      '3. 严禁输出标题、解释、引号、编号列表或 Markdown，只输出最终提示词正文。',
+    ].join('\n');
+
+    const userMsg = `目标类型：${use === 'video' ? 'AI 视频生成' : 'AI 图像生成'}\n已挂载参考素材：\n${refLines}\n\n用户原始想法：${draft || '请基于上述素材组合，写出一段电影级高可控性的专业生成提示词。'}`;
+
+    let polished = '';
+    if (provider.protocol === 'anthropic') {
+      const base = provider.baseUrl.replace(/\/+$/, '');
+      const url = /\/v1\/messages$/i.test(base) ? base : `${base}${/\/v1$/i.test(base) ? '' : '/v1'}/messages`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': provider.apiKey || '',
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: model.modelId,
+          max_tokens: 320,
+          system: systemMsg,
+          messages: [{ role: 'user', content: userMsg }],
+        }),
+        credentials: 'omit',
+        redirect: 'error',
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!res.ok) throw new Error(`提示词润色失败 (${res.status})`);
+      const json: any = await res.json();
+      polished = String(
+        Array.isArray(json?.content)
+          ? json.content.map((c: any) => c?.text || '').join('')
+          : '',
+      ).trim();
+    } else if (provider.protocol === 'google') {
+      const base = provider.baseUrl.replace(/\/+$/, '');
+      const url = `${base}/models/${encodeURIComponent(model.modelId)}:generateContent?key=${encodeURIComponent(provider.apiKey || '')}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemMsg }] },
+          contents: [{ role: 'user', parts: [{ text: userMsg }] }],
+          generationConfig: { temperature: 0.4, maxOutputTokens: 320 },
+        }),
+        credentials: 'omit',
+        redirect: 'error',
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!res.ok) throw new Error(`提示词润色失败 (${res.status})`);
+      const json: any = await res.json();
+      polished = String(
+        json?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('') || '',
+      ).trim();
+    } else {
+      const { baseUrl, modelId } = chatEndpoint(provider.protocol, provider.baseUrl, model.modelId);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (provider.apiKey && provider.protocol !== 'system') {
+        headers.Authorization = `Bearer ${provider.apiKey}`;
+      }
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: modelId,
+          temperature: 0.45,
+          max_tokens: 320,
+          messages: [
+            { role: 'system', content: systemMsg },
+            { role: 'user', content: userMsg },
+          ],
+        }),
+        credentials: 'omit',
+        redirect: 'error',
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        throw new Error(`提示词润色失败 (${res.status})：${txt.slice(0, 140)}`);
+      }
+      const json: any = await res.json();
+      polished = String(json?.choices?.[0]?.message?.content || '').trim();
+    }
+
+    const cleaned = polished
+      .replace(/^["「『]+|["」』]+$/g, '')
+      .replace(/^提示词[：:]\s*/, '')
+      .trim();
+    if (!cleaned) throw new Error('文本模型未返回有效提示词');
+    return { prompt: cleaned, modelName: model.name };
   },
 };

@@ -15,6 +15,7 @@ import type {
   CodeComponent,
   EditOperation,
   EditScope,
+  FontEntry,
   ProjectEnvelope,
   Task,
 } from '../src/core/types';
@@ -26,7 +27,14 @@ import {
   uid,
 } from '../src/core/project';
 import { buildAudioDuckingKeyframes, buildKenBurnsKeyframes } from '../src/core/keyframes';
-import { BUILT_IN_STYLES, createPresetClip, presetCatalog } from '../src/core/presets';
+import { BUILT_IN_STYLES, BUILT_IN_TRANSITIONS, createPresetClip, presetCatalog } from '../src/core/presets';
+import {
+  COLOR_LOOK_PRESETS,
+  MASK_PRESETS,
+  STICKER_CATALOG,
+  TEXT_STYLE_PRESETS,
+} from '../src/core/creativeCatalog';
+import { BUILT_IN_FONTS } from '../src/core/fonts';
 import { inferAssetEntityKind, inferAssetRole } from '../src/core/taxonomy';
 import { modelUses, selectedModel } from '../src/core/models';
 import { compileComponent } from './code';
@@ -69,6 +77,7 @@ export interface ToolServiceDeps {
   generation?: GenerationService;
   globalVault?: GlobalVault;
   getStudioMedia: () => Asset[];
+  listFonts?: () => Promise<FontEntry[]>;
   changed: (store: ProjectStore, envelope: ProjectEnvelope) => Promise<void> | void;
   importFiles?: (paths: string[], append?: boolean, sequenceId?: string) => Promise<ProjectEnvelope>;
   getMcpStatus?: () => McpBridgeStatus;
@@ -84,6 +93,8 @@ export const COCRAFT_CORE_TOOLS = [
   'publish_edit',
   'list_models',
   'list_presets',
+  'list_fonts',
+  'list_creative_catalog',
   'prepare_preset',
   'list_studio_media',
   'prepare_studio_media',
@@ -167,6 +178,63 @@ export class CoCraftToolService {
         };
       }
       return { ...project, projectPath: ctx.store.path };
+    }
+
+    if (method === 'list_fonts') {
+      const all = this.deps.listFonts ? await this.deps.listFonts() : BUILT_IN_FONTS;
+      const source = typeof args.source === 'string' ? args.source : 'all';
+      const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+      const filtered = all.filter((f) => {
+        if (source !== 'all' && f.source !== source) return false;
+        if (query && !`${f.name} ${f.family} ${f.category}`.toLowerCase().includes(query)) return false;
+        return true;
+      });
+      return {
+        total: filtered.length,
+        fonts: filtered.slice(0, 80).map((f) => ({
+          id: f.id,
+          name: f.name,
+          family: f.family,
+          source: f.source,
+          category: f.category,
+          license: f.license,
+        })),
+      };
+    }
+
+    if (method === 'list_creative_catalog') {
+      return {
+        transitions: BUILT_IN_TRANSITIONS.map((t) => ({
+          id: t.id,
+          name: t.name,
+          category: t.category,
+          defaultSeconds: t.defaultSeconds,
+          description: t.description,
+        })),
+        textStyles: TEXT_STYLE_PRESETS.map((t) => ({
+          id: t.id,
+          name: t.name,
+          category: t.category,
+          description: t.description,
+          props: t.props,
+        })),
+        colorLooks: COLOR_LOOK_PRESETS.map((l) => ({
+          id: l.id,
+          name: l.name,
+          category: l.category,
+          description: l.description,
+        })),
+        stickers: STICKER_CATALOG.map((s) => ({
+          id: s.id,
+          name: s.name,
+          category: s.category,
+          description: s.description,
+          defaultColor: s.defaultColor,
+          defaultAccent: s.defaultAccent,
+          defaultText: s.defaultText,
+        })),
+        masks: MASK_PRESETS.map((m) => ({ id: m.id, name: m.name, description: m.description })),
+      };
     }
 
     if (method === 'list_presets') {
@@ -846,7 +914,16 @@ export class CoCraftToolService {
           ? sanitizeFileName(args.fileName, 'film')
           : `${sanitizeFileName(seq.name, 'film')}-v${p.revision}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
       const output = join(ctx.store.path, 'exports', customName.endsWith('.mp4') ? customName : `${customName}.mp4`);
-      const job = await this.deps.jobs.render(p, seq.id, output, { scale, projectPath: ctx.store.path });
+      const rawRange =
+        Array.isArray(args.frameRange) && args.frameRange.length === 2
+          ? ([Math.max(0, Math.round(Number(args.frameRange[0]))), Math.max(0, Math.round(Number(args.frameRange[1])))] as [number, number])
+          : undefined;
+      const validRange = rawRange && rawRange[1] >= rawRange[0] ? rawRange : undefined;
+      const job = await this.deps.jobs.render(p, seq.id, output, {
+        scale,
+        projectPath: ctx.store.path,
+        ...(validRange ? { frameRange: validRange } : {}),
+      });
       if (args.wait === false) {
         return { jobId: job.id, status: job.status, output };
       }
@@ -1095,6 +1172,10 @@ export class CoCraftToolService {
         return this.execute('list_models', params, mcpCtx());
       case 'presets.list':
         return this.execute('list_presets', params, mcpCtx());
+      case 'fonts.list':
+        return this.execute('list_fonts', params, mcpCtx());
+      case 'creative.catalog':
+        return this.execute('list_creative_catalog', params, mcpCtx());
       case 'presets.addClip':
         return this.execute('prepare_preset', { ...params, publish: true }, mcpCtx());
       case 'studio.list':

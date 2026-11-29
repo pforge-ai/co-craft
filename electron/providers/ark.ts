@@ -1,3 +1,4 @@
+import { translatePromptForProvider } from '../../src/core/promptRefs';
 import {
   mapSizeToAspectRatio,
   pickParams,
@@ -9,6 +10,16 @@ import {
   type VideoPollResult,
   type VideoSubmitResult,
 } from './types';
+
+const ARK_VIDEO_MODEL_ALIASES: Record<string, string> = {
+  'doubao-seedance-2-5-flash': 'doubao-seedance-2-5-flash-261115',
+  'doubao-seedance-2-5': 'doubao-seedance-2-5-260628',
+};
+
+function resolveArkVideoModelId(modelId: string): string {
+  const trimmed = modelId.trim();
+  return ARK_VIDEO_MODEL_ALIASES[trimmed.toLowerCase()] || trimmed;
+}
 
 const ARK_STATUS_MAP: Record<string, VideoPollResult['status']> = {
   queued: 'pending',
@@ -74,14 +85,70 @@ export const arkDriver: MediaProviderDriver = {
       mapSizeToAspectRatio(req.size) ||
       (req.size && !/^\d+[x*]\d+$/i.test(req.size) ? req.size : undefined) ||
       (params.ratio ? String(params.ratio) : undefined);
+    const effectiveModelId = resolveArkVideoModelId(model.modelId);
     const rawRes = req.resolution || (params.resolution ? String(params.resolution) : undefined);
-    const resolution = rawRes ? rawRes.trim().toLowerCase() : undefined;
+    let resolution = rawRes ? rawRes.trim().toLowerCase() : undefined;
+    if (/seedance-2-5-flash/i.test(effectiveModelId) && resolution && !['480p', '720p'].includes(resolution)) {
+      resolution = '720p';
+    }
     const duration = req.seconds || (params.duration ? Number(params.duration) : undefined);
     const generateAudio =
       req.generateAudio !== undefined ? req.generateAudio : params.generate_audio;
 
-    const content: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }];
-    if (lastFrame || references.length === 1) {
+    const refVideos = req.referenceVideos || [];
+    const refAudios = req.referenceAudios || [];
+    const hasMixedRefs = refVideos.length > 0 || refAudios.length > 0 || references.length > 1;
+    const effectivePrompt = translatePromptForProvider(prompt, 'ark', {
+      imageCount: references.length,
+      videoCount: refVideos.length,
+      audioCount: refAudios.length,
+    });
+    const content: Array<Record<string, unknown>> = [{ type: 'text', text: effectivePrompt }];
+
+    if (hasMixedRefs && !lastFrame) {
+      if (refVideos.length > 0 || refAudios.length > 0) {
+        await http.onStage(refVideos.length > 0 ? '正在准备参考视频直链' : '正在编码多模态参考素材');
+      }
+      for (const ref of references) {
+        content.push({
+          type: 'image_url',
+          image_url: { url: ref.dataUri },
+          role: 'reference_image',
+        });
+      }
+      for (const vid of refVideos) {
+        await http.onStage('正在上传参考视频至临时存储');
+        const uploadedUrl = http.uploadTempMediaUrl ? await http.uploadTempMediaUrl(vid, signal) : null;
+        if (!uploadedUrl) {
+          throw new Error(
+            '火山方舟 Seedance 参考视频要求可访问的 HTTPS 直链（不支持本地 Base64）。请前往「设置 → 素材与存储」开启临时媒体存储（推荐火山引擎 TOS 私有桶，自动生成 15 分钟签名直链），或直接切换为免外部存储的 MiniMax H3 / 通义万相 3.0。',
+          );
+        }
+        content.push({
+          type: 'video_url',
+          video_url: { url: uploadedUrl },
+          role: 'reference_video',
+        });
+      }
+      for (const aud of refAudios) {
+        const uploadedUrl = http.uploadTempMediaUrl ? await http.uploadTempMediaUrl(aud, signal) : null;
+        if (uploadedUrl) {
+          content.push({
+            type: 'audio_url',
+            audio_url: { url: uploadedUrl },
+            role: 'reference_audio',
+          });
+        } else {
+          const prepared = await http.prepareInlineMedia(aud, 8 * 1024 * 1024, signal);
+          const arkAudioUri = prepared.dataUri.replace(/^data:audio\/mpeg;base64,/i, 'data:audio/mp3;base64,');
+          content.push({
+            type: 'audio_url',
+            audio_url: { url: arkAudioUri },
+            role: 'reference_audio',
+          });
+        }
+      }
+    } else if (lastFrame || references.length === 1) {
       if (references[0]) {
         content.push({
           type: 'image_url',
@@ -96,14 +163,6 @@ export const arkDriver: MediaProviderDriver = {
           role: 'last_frame',
         });
       }
-    } else if (references.length > 1) {
-      for (const ref of references) {
-        content.push({
-          type: 'image_url',
-          image_url: { url: ref.dataUri },
-          role: 'reference_image',
-        });
-      }
     }
 
     const data: any = await http.json(
@@ -111,7 +170,7 @@ export const arkDriver: MediaProviderDriver = {
       'contents/generations/tasks',
       {
         ...pickParams(params, ['seed', 'watermark', 'camera_fixed']),
-        model: model.modelId,
+        model: effectiveModelId,
         content,
         ...(resolution ? { resolution } : {}),
         ...(ratio ? { ratio } : {}),

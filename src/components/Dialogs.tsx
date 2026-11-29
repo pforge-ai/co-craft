@@ -24,12 +24,21 @@ export function ExportDialog({
 }: {
   sequence: Sequence;
   revision: number;
-  onExport: (scale: number, choose: boolean) => Promise<void>;
+  onExport: (scale: number, choose: boolean, frameRange?: [number, number]) => Promise<void>;
   onClose: () => void;
   onJumpToIssue?: (issue: PreflightIssue) => void;
 }) {
+  const totalFrames = Math.max(1, durationOf(sequence));
+  const hasIoRange =
+    typeof sequence.inFrame === 'number' &&
+    typeof sequence.outFrame === 'number' &&
+    sequence.outFrame > sequence.inFrame;
+  const ioStart = hasIoRange ? Math.max(0, Math.min(totalFrames - 1, Math.round(sequence.inFrame!))) : 0;
+  const ioEnd = hasIoRange ? Math.max(ioStart, Math.min(totalFrames - 1, Math.round(sequence.outFrame!))) : totalFrames - 1;
+
   const [scale, setScale] = useState(1),
     [choose, setChoose] = useState(false),
+    [rangeOnly, setRangeOnly] = useState(hasIoRange),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [issues, setIssues] = useState<PreflightIssue[] | null>(null),
@@ -80,7 +89,10 @@ export function ExportDialog({
               {Math.round(sequence.width * scale)} × {Math.round(sequence.height * scale)}
             </span>
             <span>{sequence.fps} fps</span>
-            <span>{(durationOf(sequence) / sequence.fps).toFixed(1)} s</span>
+            <span>
+              {((rangeOnly && hasIoRange ? ioEnd - ioStart + 1 : totalFrames) / sequence.fps).toFixed(1)} s
+              {rangeOnly && hasIoRange ? ` · I/O 区间 (${ioStart}–${ioEnd}f)` : ''}
+            </span>
           </div>
         </div>
       </div>
@@ -145,6 +157,11 @@ export function ExportDialog({
           </option>
         </select>
       </label>
+      {hasIoRange && (
+        <label className="check-field">
+          <input type="checkbox" checked={rangeOnly} onChange={(e) => setRangeOnly(e.target.checked)} /> 仅导出入出点区间 (I–O: {(ioStart / sequence.fps).toFixed(2)}s – {(ioEnd / sequence.fps).toFixed(2)}s)
+        </label>
+      )}
       <label className="check-field">
         <input type="checkbox" checked={choose} onChange={(e) => setChoose(e.target.checked)} /> 选择保存位置
       </label>
@@ -160,7 +177,7 @@ export function ExportDialog({
           onClick={async () => {
             setBusy(true);
             try {
-              await onExport(scale, choose);
+              await onExport(scale, choose, rangeOnly && hasIoRange ? [ioStart, ioEnd] : undefined);
               onClose();
             } catch (e) {
               setError(String(e).replace(/^Error:.*?Error: /, ''));

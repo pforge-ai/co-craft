@@ -5,12 +5,16 @@ import {
   Camera,
   Clapperboard,
   Film,
-  Layers,
   Scissors,
   Sparkles,
   UserCheck,
   Wand2,
 } from 'lucide-react';
+import {
+  buildIndexedPromptRefs,
+  is3DPrevisAsset,
+  suggestDirectorPromptTemplates,
+} from '../../core/promptRefs';
 import { scriptOutlineToShotOperations, type CompositeShot } from '../../core/storyboard';
 import type {
   CanvasGeneratorAction,
@@ -21,6 +25,7 @@ import type {
   Sequence,
   VaultItem,
 } from '../../core/types';
+import { formatCanvasDisplayName } from '../../lib/canvasLayout';
 import type { CanvasPt } from '../CanvasWiresLayer';
 
 export interface CanvasDropMenuState {
@@ -91,6 +96,9 @@ export const CanvasDropMenu = React.memo(function CanvasDropMenu({
     : undefined;
 
   const isTextNode = srcEnt?.entityKind === 'text';
+  const isVideoAsset = srcAsset?.kind === 'video';
+  const isAudioAsset = srcAsset?.kind === 'audio';
+  const is3DVideo = isVideoAsset && is3DPrevisAsset(srcAsset);
   const isCodeSource = Boolean(srcComp || srcShot?.anchorClip.kind === 'code');
   const isSpatialStageSource = Boolean(
     srcEnt?.rig?.presetId === 'spatial-stage' ||
@@ -102,9 +110,10 @@ export const CanvasDropMenu = React.memo(function CanvasDropMenu({
   const isSpatialSource = isSpatialStageSource || isCodeSource;
   const rawText = isTextNode && srcEnt ? (textDrafts[srcEnt.id] ?? srcEnt.textContent ?? '').trim() : '';
 
-  const hasVisualRef = Boolean(
+  const hasImageRef = Boolean(
     srcAsset?.kind === 'image' ||
-      srcShot?.anchorClip.assetId ||
+      (srcShot?.anchorClip.assetId &&
+        project.assets.find((a) => a.id === srcShot.anchorClip.assetId)?.kind === 'image') ||
       (srcEnt && (srcEnt.variants?.some((v) => v.assetId) || srcEnt.assetId || activeVarByEnt[srcEnt.id])),
   );
 
@@ -120,6 +129,52 @@ export const CanvasDropMenu = React.memo(function CanvasDropMenu({
     return 'subject';
   };
 
+  const spawnVideoRefFromSource = () => {
+    onClose();
+    if (isVideoAsset && srcAsset) {
+      const idxRefs = buildIndexedPromptRefs([
+        {
+          kind: 'video',
+          label: formatCanvasDisplayName(srcAsset.name, true),
+          slot: 'ref-video',
+          assetId: srcAsset.id,
+          nodeKey: sk,
+          is3DPrevis: is3DVideo,
+        },
+      ]);
+      const starter = suggestDirectorPromptTemplates({
+        use: 'video',
+        action: 'omni-ref-video',
+        refs: idxRefs,
+      })[0]?.prompt;
+      onSpawnGeneratorNode({
+        use: 'video',
+        action: 'omni-ref-video',
+        inputs: [{ nodeKey: sk, slot: 'ref-video' }],
+        prompt: starter || '',
+        placement,
+      });
+      return;
+    }
+    if (isAudioAsset) {
+      onSpawnGeneratorNode({
+        use: 'video',
+        action: 'omni-ref-video',
+        inputs: [{ nodeKey: sk, slot: 'ref-audio' }],
+        prompt: '配合 @音频1 的情绪节奏与氛围，生成电影级动态视频',
+        placement,
+      });
+      return;
+    }
+    onSpawnGeneratorNode({
+      use: 'video',
+      action: hasImageRef ? 'image-to-video' : 'ref-video',
+      inputs: [{ nodeKey: sk, slot: isTextNode ? 'prompt-text' : 'first-frame' }],
+      prompt: isTextNode ? rawText : undefined,
+      placement,
+    });
+  };
+
   return (
     <div
       className="cc-popover cc-tap-menu cc-drop-create"
@@ -127,7 +182,15 @@ export const CanvasDropMenu = React.memo(function CanvasDropMenu({
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="cc-menu-group">
-        {isSpatialSource ? '3D 空间摄影棚 → AI 视频 / 图像闭环' : '就地创建下游转换节点'}
+        {isSpatialSource
+          ? '3D 导演棚 → 拍摄与生成'
+          : isVideoAsset
+            ? is3DVideo
+              ? '3D 预演视频 → AI 生成'
+              : '基于此视频生成'
+            : isAudioAsset
+              ? '基于此音频生成'
+              : '创建下游生成节点'}
       </div>
 
       {isSpatialSource && (
@@ -141,7 +204,7 @@ export const CanvasDropMenu = React.memo(function CanvasDropMenu({
               }}
             >
               <span className="cc-menu-item-label">
-                <Clapperboard size={13} /> 录 3D 预演视频 → 动作迁移 / 参考生视频
+                <Clapperboard size={13} /> 录 3D 预演视频 → 参考生视频
               </span>
             </button>
           )}
@@ -167,7 +230,7 @@ export const CanvasDropMenu = React.memo(function CanvasDropMenu({
               }}
             >
               <span className="cc-menu-item-label">
-                <Camera size={13} /> {isCodeSource ? '拍当前 3D 帧 → AI 写实重绘' : '拍当前机位+深度图 → AI 风格重绘'}
+                <Camera size={13} /> {isCodeSource ? '拍当前 3D 帧 → AI 写实重绘' : '拍当前机位+深度图 → AI 重绘'}
               </span>
             </button>
           )}
@@ -226,71 +289,22 @@ export const CanvasDropMenu = React.memo(function CanvasDropMenu({
             }}
           >
             <span className="cc-menu-item-label">
-              <AudioLines size={13} /> 新建 AI 配音工坊卡
+              <AudioLines size={13} /> AI 配音
             </span>
             <kbd>A</kbd>
           </button>
         </>
       )}
 
-      <button
-        type="button"
-        onClick={() => {
-          onClose();
-          onSpawnGeneratorNode({
-            use: 'image',
-            action: hasVisualRef ? 'image-edit' : 'text-to-image',
-            inputs: [{ nodeKey: sk, slot: defaultImgSlot() }],
-            prompt: hasVisualRef ? '' : promptBase,
-            placement,
-          });
-        }}
-      >
-        <span className="cc-menu-item-label">
-          <Sparkles size={13} /> {hasVisualRef ? '指令改图 / 延伸生图卡' : '文生概念图工坊卡'}
-        </span>
-        <kbd>G</kbd>
-      </button>
-
-      {hasVisualRef && (
+      {/* Video source -> direct V2V, motion transfer, character replace */}
+      {isVideoAsset && (
         <>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onSpawnGeneratorNode({
-                use: 'image',
-                action: 'turnaround',
-                inputs: [{ nodeKey: sk, slot: 'subject' }],
-                placement,
-              });
-            }}
-          >
+          <button type="button" onClick={spawnVideoRefFromSource}>
             <span className="cc-menu-item-label">
-              <UserCheck size={13} /> 角色 / 主体三视图卡
+              <Sparkles size={13} /> {is3DVideo ? '参考运镜生写实视频' : '参考此视频生视频'}
             </span>
+            <kbd>V</kbd>
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onSpawnGeneratorNode({
-                use: 'image',
-                action: 'cutout',
-                inputs: [{ nodeKey: sk, slot: 'subject' }],
-                placement,
-              });
-            }}
-          >
-            <span className="cc-menu-item-label">
-              <Wand2 size={13} /> 透明底智能抠图卡
-            </span>
-          </button>
-        </>
-      )}
-
-      {srcAsset?.kind === 'video' && (
-        <>
           <button
             type="button"
             onClick={() => {
@@ -304,7 +318,7 @@ export const CanvasDropMenu = React.memo(function CanvasDropMenu({
             }}
           >
             <span className="cc-menu-item-label">
-              <Clapperboard size={13} /> 作动作源 → 动作迁移卡 (Move)
+              <Clapperboard size={13} /> 动作迁移（驱动人物）
             </span>
           </button>
           <button
@@ -320,50 +334,104 @@ export const CanvasDropMenu = React.memo(function CanvasDropMenu({
             }}
           >
             <span className="cc-menu-item-label">
-              <UserCheck size={13} /> 作原片 → 视频换人卡 (Mix)
+              <UserCheck size={13} /> 视频换人（保留场景）
             </span>
           </button>
         </>
       )}
 
-      {srcAsset?.kind === 'audio' && (
-        <button
-          type="button"
-          onClick={() => {
-            onClose();
-            onSpawnGeneratorNode({
-              use: 'video',
-              action: 'lip-sync',
-              inputs: [{ nodeKey: sk, slot: 'driver-audio' }],
-              placement,
-            });
-          }}
-        >
-          <span className="cc-menu-item-label">
-            <AudioLines size={13} /> 作语音源 → 音频对口型卡 (S2V)
-          </span>
-        </button>
+      {/* Audio source -> reference audio video / lip sync */}
+      {isAudioAsset && (
+        <>
+          <button type="button" onClick={spawnVideoRefFromSource}>
+            <span className="cc-menu-item-label">
+              <Sparkles size={13} /> 参考此音频生视频
+            </span>
+            <kbd>V</kbd>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onSpawnGeneratorNode({
+                use: 'video',
+                action: 'lip-sync',
+                inputs: [{ nodeKey: sk, slot: 'driver-audio' }],
+                placement,
+              });
+            }}
+          >
+            <span className="cc-menu-item-label">
+              <AudioLines size={13} /> 音频驱动对口型
+            </span>
+          </button>
+        </>
       )}
 
-      {(!srcAsset || srcAsset.kind !== 'audio') && (
-        <button
-          type="button"
-          onClick={() => {
-            onClose();
-            onSpawnGeneratorNode({
-              use: 'video',
-              action: hasVisualRef ? 'image-to-video' : 'ref-video',
-              inputs: [{ nodeKey: sk, slot: isTextNode ? 'prompt-text' : 'first-frame' }],
-              prompt: isTextNode ? rawText : undefined,
-              placement,
-            });
-          }}
-        >
-          <span className="cc-menu-item-label">
-            <Clapperboard size={13} /> {hasVisualRef ? 'AI 图生视频卡（作首帧）' : 'AI 生成视频卡'}
-          </span>
-          <kbd>V</kbd>
-        </button>
+      {/* Image / Entity / Text -> AI Image & AI Video */}
+      {!isVideoAsset && !isAudioAsset && (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onSpawnGeneratorNode({
+                use: 'image',
+                action: hasImageRef ? 'image-edit' : 'text-to-image',
+                inputs: [{ nodeKey: sk, slot: defaultImgSlot() }],
+                prompt: hasImageRef ? '' : promptBase,
+                placement,
+              });
+            }}
+          >
+            <span className="cc-menu-item-label">
+              <Sparkles size={13} /> {hasImageRef ? 'AI 改图 / 生图' : 'AI 文生图'}
+            </span>
+            <kbd>G</kbd>
+          </button>
+          <button type="button" onClick={spawnVideoRefFromSource}>
+            <span className="cc-menu-item-label">
+              <Clapperboard size={13} /> {hasImageRef ? 'AI 图生视频' : 'AI 生成视频'}
+            </span>
+            <kbd>V</kbd>
+          </button>
+          {hasImageRef && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onSpawnGeneratorNode({
+                    use: 'image',
+                    action: 'turnaround',
+                    inputs: [{ nodeKey: sk, slot: 'subject' }],
+                    placement,
+                  });
+                }}
+              >
+                <span className="cc-menu-item-label">
+                  <UserCheck size={13} /> 角色 / 主体三视图
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onSpawnGeneratorNode({
+                    use: 'image',
+                    action: 'cutout',
+                    inputs: [{ nodeKey: sk, slot: 'subject' }],
+                    placement,
+                  });
+                }}
+              >
+                <span className="cc-menu-item-label">
+                  <Wand2 size={13} /> 透明底智能抠图
+                </span>
+              </button>
+            </>
+          )}
+        </>
       )}
 
       <div className="cc-menu-divider" />

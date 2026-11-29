@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { dir as compositorDir } from '@remotion/compositor-darwin-arm64';
 import { atomicJSON, readJSON } from './store';
-import type { Project, Job, EditOperation } from '../src/core/types';
+import type { Project, Job, EditOperation, FontEntry } from '../src/core/types';
 import { uid, clone, newClip } from '../src/core/project';
 import type { MediaServer } from './server';
 import type { OffscreenCaptureService } from './offscreen-capture';
@@ -28,6 +28,7 @@ export class JobService {
     private onChange: (jobs: Job[]) => void,
     private devRoot?: string,
     private capture?: OffscreenCaptureService,
+    private getFonts?: () => Promise<FontEntry[]>,
   ) {}
 
   async init() {
@@ -303,6 +304,7 @@ export class JobService {
       scale?: number;
       still?: boolean;
       frame?: number;
+      frameRange?: [number, number];
       silent?: boolean;
       preferOffscreenVideo?: boolean;
       projectPath?: string;
@@ -437,12 +439,13 @@ export class JobService {
       : existsSync(join(unpackedCompositorDir, 'ffmpeg'))
         ? unpackedCompositorDir
         : undefined;
+    const loadedFonts = this.getFonts ? (await this.getFonts()).filter((f) => Boolean(f.urlPath)) : undefined;
     worker.postMessage({
       type: 'render',
       serveUrl: hasBundle ? this.media.origin + '/render/index.html' : undefined,
       entryPoint: hasBundle ? undefined : this.devRoot ? join(this.devRoot, 'src/composition/register.tsx') : undefined,
       publicDir: this.devRoot ? join(this.devRoot, 'resources/public') : undefined,
-      props: { project, sequenceId, mediaOrigin: this.media.origin },
+      props: { project, sequenceId, mediaOrigin: this.media.origin, ...(loadedFonts?.length ? { fonts: loadedFonts } : {}) },
       binariesDirectory,
       output,
       ...options,

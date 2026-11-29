@@ -66,6 +66,22 @@ const TOOLS = [
     },
   },
   {
+    name: 'cocraft_list_fonts',
+    description: 'List available bundled SIL OFL fonts, custom imported fonts, and macOS system fonts that can be set on Clip.props.fontFamily.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', enum: ['all', 'builtin', 'custom', 'system'] },
+        query: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'cocraft_list_creative_catalog',
+    description: 'List built-in 20 transitions, 14 stylized text/caption presets, 12 cinema color looks, 18 parametric stickers/annotations, and 6 mask shapes.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
     name: 'cocraft_add_preset_clip',
     description: 'Create and publish a built-in preset clip (e.g. teardown-3d, whiteboard-sketch, tinycharts-state, studio-title) onto the timeline.',
     inputSchema: {
@@ -179,7 +195,7 @@ const TOOLS = [
   },
   {
     name: 'cocraft_generate_media',
-    description: 'Generate an image, video, speech audio, or transcription using the user-configured models inside CoCraft. Supports multi-reference images, first/last frame video control, resolution, aspect ratio, native audio toggle, and transparent PNG output.',
+    description: 'Generate an image, video, speech audio, or transcription using the user-configured models inside CoCraft. Supports multi-reference images (referenceAssetIds), multimodal reference videos (referenceVideoAssetIds) & reference audios (referenceAudioAssetIds) for MiniMax-H3 / Seedance 2.x / Wan 3.0 / Kling Omni, motion-transfer / lip-sync inputs, first/last frame video control, resolution, aspect ratio, native audio toggle, and transparent PNG output.',
     inputSchema: {
       type: 'object',
       required: ['use'],
@@ -189,7 +205,12 @@ const TOOLS = [
         modelId: { type: 'string' },
         referenceAssetId: { type: 'string' },
         referenceAssetIds: { type: 'array', items: { type: 'string' } },
+        referenceVideoAssetIds: { type: 'array', items: { type: 'string' } },
+        referenceAudioAssetIds: { type: 'array', items: { type: 'string' } },
         lastFrameAssetId: { type: 'string' },
+        motionVideoAssetId: { type: 'string' },
+        driverAudioAssetId: { type: 'string' },
+        animateMode: { type: 'string', enum: ['wan-std', 'wan-pro'] },
         assetId: { type: 'string' },
         size: { type: 'string' },
         resolution: { type: 'string' },
@@ -269,6 +290,13 @@ const TOOLS = [
         sequenceId: { type: 'string' },
         scale: { type: 'number', minimum: 0.25, maximum: 2 },
         fileName: { type: 'string' },
+        frameRange: {
+          type: 'array',
+          items: { type: 'integer', minimum: 0 },
+          minItems: 2,
+          maxItems: 2,
+          description: 'Optional [startFrame, endFrame] range export',
+        },
         wait: { type: 'boolean' },
       },
     },
@@ -329,6 +357,8 @@ const TOOL_TO_ACTION = {
   cocraft_read_project: 'project.read',
   cocraft_list_models: 'models.list',
   cocraft_list_presets: 'presets.list',
+  cocraft_list_fonts: 'fonts.list',
+  cocraft_list_creative_catalog: 'creative.catalog',
   cocraft_add_preset_clip: 'presets.addClip',
   cocraft_list_studio_media: 'studio.list',
   cocraft_prepare_studio_media: 'studio.prepare',

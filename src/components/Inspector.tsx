@@ -29,13 +29,36 @@ import {
   Film,
   Scissors,
   Wand2,
+  ClipboardCopy,
+  ClipboardPaste,
+  Snowflake,
+  Upload,
 } from 'lucide-react';
-import type { Clip, Sequence, Project, EditOperation, TransitionType, KeyframeProperty } from '../core/types';
+import type {
+  Clip,
+  ColorLookId,
+  EditOperation,
+  FontEntry,
+  KeyframeProperty,
+  MaskType,
+  Project,
+  Sequence,
+  TransitionType,
+} from '../core/types';
 import { uid, clone, detachAudioFromClipOperations } from '../core/project';
 import { upsertClipKeyframe } from '../core/keyframes';
+import { changeClipSpeedOperations } from '../core/nle';
+import {
+  COLOR_LOOK_PRESETS,
+  MASK_PRESETS,
+  TEXT_STYLE_PRESETS,
+  parseCubeLutToColorMatrix,
+} from '../core/creativeCatalog';
+import { BUILT_IN_FONTS, resolveFontFamilyCss } from '../core/fonts';
 import type { PlayheadClock } from '../lib/playheadClock';
 import { mediaUrl } from '../composition/Film';
 import { AudioWaveformPlayer } from './AudioWaveformPlayer';
+import { FontPicker } from './FontPicker';
 import { KeyframeSection } from './KeyframeSection';
 import { PresetControls, ParameterControls } from './PresetControls';
 import { BUILT_IN_TRANSITIONS, getPreset } from '../core/presets';
@@ -414,6 +437,14 @@ export const Inspector = React.memo(function Inspector({
   onCaptureClipFrame,
   onDirectClipWithAgent,
   onOpenSpatialDirector,
+  fonts = BUILT_IN_FONTS,
+  onImportFont,
+  onImportLut,
+  onFreezeFrame,
+  onApplyCaptionStyleToTrack,
+  onCopyAttributes,
+  onPasteAttributes,
+  hasCopiedAttributes = false,
 }: {
   clip: Clip | undefined;
   selectedClipIds?: string[];
@@ -434,6 +465,14 @@ export const Inspector = React.memo(function Inspector({
   onCaptureClipFrame?: (clip: Clip) => void;
   onDirectClipWithAgent?: (clip: Clip) => void;
   onOpenSpatialDirector?: (clip: Clip) => void;
+  fonts?: readonly FontEntry[];
+  onImportFont?: () => Promise<FontEntry | null>;
+  onImportLut?: () => Promise<{ fileName: string; content: string } | null>;
+  onFreezeFrame?: (clip: Clip) => void;
+  onApplyCaptionStyleToTrack?: (clip: Clip) => void;
+  onCopyAttributes?: (clip: Clip) => void;
+  onPasteAttributes?: () => void;
+  hasCopiedAttributes?: boolean;
 }) {
   const [textTab, setTextTab] = useState<'style' | 'motion'>('style');
   const [mediaTab, setMediaTab] = useState<'frame' | 'adjust' | 'audio'>('frame');
@@ -751,10 +790,21 @@ export const Inspector = React.memo(function Inspector({
           }}
         >
           <option value="">无转场</option>
-          {BUILT_IN_TRANSITIONS.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
+          {(
+            [
+              ['basic', '基础过渡'],
+              ['motion', '动感运镜'],
+              ['shape', '几何图形'],
+              ['cinema', '影院特效'],
+            ] as const
+          ).map(([cat, label]) => (
+            <optgroup key={cat} label={label}>
+              {BUILT_IN_TRANSITIONS.filter((t) => t.category === cat).map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </optgroup>
           ))}
         </select>
       </div>
@@ -882,16 +932,36 @@ export const Inspector = React.memo(function Inspector({
           </button>
         </div>
       </div>
-      <CompactSliderRow
-        label="音量"
-        value={Math.round(Number(clip.props.volume ?? 1) * 100)}
-        min={0}
-        max={200}
-        defaultValue={100}
-        suffix="%"
-        disabled={clip.locked || Boolean(clip.muted)}
-        onChange={(v) => prop('volume', v / 100)}
-      />
+        <CompactSliderRow
+          label="音量"
+          value={Math.round(Number(clip.props.volume ?? 1) * 100)}
+          min={0}
+          max={200}
+          defaultValue={100}
+          suffix="%"
+          disabled={clip.locked || Boolean(clip.muted)}
+          onChange={(v) => prop('volume', v / 100)}
+        />
+        {clip.kind === 'audio' && (
+          <div className="ins-inline-row" style={{ marginTop: 4 }}>
+            <span>倍速</span>
+            <div className="ins-mini-seg" style={{ flex: 1 }}>
+              {[0.5, 1, 1.5, 2].map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  disabled={clip.locked}
+                  className={Math.abs(Number(clip.props.playbackRate ?? 1) - r) < 0.01 ? 'active' : ''}
+                  onClick={() =>
+                    onEdit(`调整音频倍速为 ${r}x`, changeClipSpeedOperations(sequence, clip, r))
+                  }
+                >
+                  {r}x
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       <div className="ins-grid-2">
         <ScrubInput
           prefix="入"
@@ -961,19 +1031,162 @@ export const Inspector = React.memo(function Inspector({
     const temp = Number(clip.props.temperature || 0);
     const blur = Number(clip.props.blur || 0);
     const vignette = Number(clip.props.vignette || 0);
-    const dirty = bright !== 0 || contrast !== 0 || sat !== 0 || temp !== 0 || blur !== 0 || vignette !== 0;
+    const activeLook = (String(clip.props.colorLook || 'none') as ColorLookId) || 'none';
+    const lookIntensity = Number(clip.props.colorLookIntensity ?? 100);
+    const lutName = clip.props.lutName ? String(clip.props.lutName) : '';
+    const rgbSplit = Number(clip.props.rgbSplit || 0);
+    const bloom = Number(clip.props.bloom || 0);
+    const letterbox = Number(clip.props.letterbox || 0);
+    const scanlines = Number(clip.props.scanlines || 0);
+    const lightLeak = Number(clip.props.lightLeak || 0);
+    const dirty =
+      bright !== 0 ||
+      contrast !== 0 ||
+      sat !== 0 ||
+      temp !== 0 ||
+      blur !== 0 ||
+      vignette !== 0 ||
+      activeLook !== 'none' ||
+      Boolean(lutName) ||
+      rgbSplit > 0 ||
+      bloom > 0 ||
+      letterbox > 0 ||
+      scanlines > 0 ||
+      lightLeak > 0;
     return (
       <section className="ins-sec">
         <div className="ins-sec-head">
-          <h4>色彩调节</h4>
+          <h4>电影调色 Look & 3D LUT</h4>
+          {onImportLut && (
+            <button
+              type="button"
+              className="button tiny subtle"
+              disabled={clip.locked}
+              title="导入标准 Adobe .cube 3D LUT 调色文件"
+              onClick={async () => {
+                const picked = await onImportLut();
+                if (!picked) return;
+                const parsed = parseCubeLutToColorMatrix(picked.content, picked.fileName);
+                propsPatch(
+                  { lutName: parsed.name, lutMatrix: parsed.matrix, colorLookIntensity: 100 },
+                  `导入 3D LUT「${parsed.name}」`,
+                );
+              }}
+            >
+              <Upload size={10} /> .cube LUT
+            </button>
+          )}
+        </div>
+        {lutName && (
+          <div className="ins-inline-row" style={{ marginBottom: 6 }}>
+            <span style={{ fontSize: 11, color: 'var(--text)' }}>LUT · {lutName}</span>
+            <button
+              type="button"
+              className="link-btn"
+              disabled={clip.locked}
+              onClick={() => propsPatch({ lutName: undefined, lutMatrix: undefined }, '移除自定义 LUT')}
+            >
+              清除
+            </button>
+          </div>
+        )}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+            gap: 4,
+            marginBottom: 6,
+          }}
+        >
+          <button
+            type="button"
+            disabled={clip.locked}
+            className={`button subtle tiny ${activeLook === 'none' && !lutName ? 'primary' : ''}`}
+            style={{ justifyContent: 'center', fontSize: 10.5 }}
+            onClick={() =>
+              propsPatch({ colorLook: 'none', lutName: undefined, lutMatrix: undefined }, '清除电影调色')
+            }
+          >
+            原片无滤镜
+          </button>
+          {COLOR_LOOK_PRESETS.map((look) => (
+            <button
+              key={look.id}
+              type="button"
+              disabled={clip.locked}
+              title={look.description}
+              className={`button subtle tiny ${activeLook === look.id && !lutName ? 'primary' : ''}`}
+              style={{
+                justifyContent: 'flex-start',
+                gap: 4,
+                fontSize: 10.5,
+                padding: '3px 5px',
+                overflow: 'hidden',
+              }}
+              onClick={() =>
+                propsPatch(
+                  {
+                    colorLook: look.id,
+                    colorLookIntensity: lookIntensity || 100,
+                    lutName: undefined,
+                    lutMatrix: undefined,
+                  },
+                  `应用调色「${look.name}」`,
+                )
+              }
+            >
+              <span
+                style={{
+                  width: 10,
+                  height: 10,
+                  borderRadius: 3,
+                  flexShrink: 0,
+                  background: `linear-gradient(135deg, ${look.swatch[0]} 0%, ${look.swatch[1]} 50%, ${look.swatch[2]} 100%)`,
+                }}
+              />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {look.name}
+              </span>
+            </button>
+          ))}
+        </div>
+        {(activeLook !== 'none' || Boolean(lutName)) && (
+          <CompactSliderRow
+            label="风格强度"
+            value={lookIntensity}
+            min={0}
+            max={100}
+            defaultValue={100}
+            suffix="%"
+            disabled={clip.locked}
+            onChange={(v) => prop('colorLookIntensity', v)}
+          />
+        )}
+        <div className="ins-sec-head" style={{ marginTop: 8 }}>
+          <h4>色彩微调</h4>
           {dirty && !clip.locked && (
             <button
               type="button"
               className="link-btn"
               onClick={() =>
                 propsPatch(
-                  { brightness: 0, contrast: 0, saturation: 0, temperature: 0, blur: 0, vignette: 0 },
-                  '重置色彩调节',
+                  {
+                    brightness: 0,
+                    contrast: 0,
+                    saturation: 0,
+                    temperature: 0,
+                    blur: 0,
+                    vignette: 0,
+                    colorLook: 'none',
+                    lutName: undefined,
+                    lutMatrix: undefined,
+                    rgbSplit: 0,
+                    bloom: 0,
+                    letterbox: 0,
+                    scanlines: 0,
+                    lightLeak: 0,
+                  },
+                  '重置全部调色与特效',
                 )
               }
             >
@@ -1085,27 +1298,84 @@ export const Inspector = React.memo(function Inspector({
             <option value="speedlines">漫画速度线</option>
           </select>
         </div>
+        <div className="ins-sec-head" style={{ marginTop: 10 }}>
+          <h4>电影后期特效</h4>
+        </div>
+        <CompactSliderRow
+          label="RGB 色散"
+          value={rgbSplit}
+          min={0}
+          max={100}
+          disabled={clip.locked}
+          onChange={(v) => prop('rgbSplit', v)}
+        />
+        <CompactSliderRow
+          label="柔光辉光"
+          value={bloom}
+          min={0}
+          max={100}
+          disabled={clip.locked}
+          onChange={(v) => prop('bloom', v)}
+        />
+        <CompactSliderRow
+          label="电影黑边"
+          value={letterbox}
+          min={0}
+          max={18}
+          suffix="%"
+          disabled={clip.locked}
+          onChange={(v) => prop('letterbox', v)}
+        />
+        <CompactSliderRow
+          label="复古扫描线"
+          value={scanlines}
+          min={0}
+          max={100}
+          disabled={clip.locked}
+          onChange={(v) => prop('scanlines', v)}
+        />
+        <CompactSliderRow
+          label="胶片漏光"
+          value={lightLeak}
+          min={0}
+          max={100}
+          disabled={clip.locked}
+          onChange={(v) => prop('lightLeak', v)}
+        />
       </section>
     );
   };
 
   return (
     <div className="inspector compact">
-      <div className="inspector-title">
-        <div style={{ minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="eyebrow">
-              {clip.kind === 'code' ? '可编程画面' : isText ? '文字' : clip.kind === 'audio' ? '音频' : '画面'}
-            </span>
-            {onClearSelect && (
-              <button type="button" className="link-btn" onClick={onClearSelect}>
-                ← 画布设置
-              </button>
-            )}
-          </div>
-          <h3>{clip.name}</h3>
+      <div className="inspector-title ins-title-stacked">
+        <div className="ins-title-meta-row">
+          <span className="eyebrow" style={{ whiteSpace: 'nowrap' }}>
+            {clip.kind === 'code' ? '可编程画面' : isText ? '文字' : clip.kind === 'audio' ? '音频' : '画面'}
+          </span>
+          {onClearSelect && (
+            <button type="button" className="link-btn" style={{ whiteSpace: 'nowrap' }} onClick={onClearSelect}>
+              ← 画布设置
+            </button>
+          )}
         </div>
-        <div className="ins-head-acts">
+        <div className="ins-title-main-row">
+          <h3 title={clip.name}>{clip.name}</h3>
+          <div className="ins-head-acts">
+          {onCopyAttributes && (
+            <IconButton label="复制属性 ⌘⇧C" onClick={() => onCopyAttributes(clip)}>
+              <ClipboardCopy size={13} />
+            </IconButton>
+          )}
+          {onPasteAttributes && (
+            <IconButton
+              label="粘贴属性 ⌘⇧V"
+              disabled={clip.locked || !hasCopiedAttributes}
+              onClick={onPasteAttributes}
+            >
+              <ClipboardPaste size={13} />
+            </IconButton>
+          )}
           {onSaveAsAsset && (
             <IconButton label="保存为项目资产" onClick={onSaveAsAsset}>
               <BookmarkPlus size={13} />
@@ -1145,6 +1415,7 @@ export const Inspector = React.memo(function Inspector({
           >
             {clip.locked ? <Lock size={13} /> : <Unlock size={13} />}
           </IconButton>
+          </div>
         </div>
       </div>
 
@@ -1296,18 +1567,53 @@ export const Inspector = React.memo(function Inspector({
           </PropToggleSection>
 
           <section className="ins-sec">
-            <h4>排版</h4>
-            <select
-              aria-label="字体"
+            <div className="ins-sec-head">
+              <h4>排版与字体</h4>
+              {clip.kind === 'caption' && onApplyCaptionStyleToTrack && (
+                <button
+                  type="button"
+                  className="button tiny subtle"
+                  disabled={clip.locked}
+                  title="将当前字幕的字体、颜色、描边、背景与位置一键同步到本轨全部未锁定字幕"
+                  onClick={() => onApplyCaptionStyleToTrack(clip)}
+                >
+                  应用到全轨字幕
+                </button>
+              )}
+            </div>
+            <FontPicker
               value={String(clip.props.fontFamily || 'sans')}
+              fonts={fonts}
               disabled={clip.locked}
-              onChange={(e) => prop('fontFamily', e.target.value)}
-            >
-              <option value="sans">现代无衬线</option>
-              <option value="serif">人文衬线体</option>
-              <option value="rounded">圆体</option>
-              <option value="mono">等宽字体</option>
-            </select>
+              onChange={(family) => prop('fontFamily', family)}
+              onImportFont={onImportFont}
+            />
+            <div style={{ marginTop: 6 }}>
+              <div style={{ fontSize: 10.5, color: 'var(--text-3)', marginBottom: 4 }}>快捷花字与字幕样式</div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 4 }}>
+                {TEXT_STYLE_PRESETS.map((ts) => (
+                  <button
+                    key={ts.id}
+                    type="button"
+                    disabled={clip.locked}
+                    title={ts.description}
+                    className={`button subtle tiny ${String(clip.props.textStylePreset || '') === ts.id ? 'primary' : ''}`}
+                    style={{
+                      justifyContent: 'flex-start',
+                      fontSize: 10.5,
+                      padding: '3px 6px',
+                      fontFamily: resolveFontFamilyCss(ts.props.fontFamily),
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    onClick={() => propsPatch({ ...ts.props }, `套用花字「${ts.name}」`)}
+                  >
+                    {ts.name}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="ins-grid-2">
               <select
                 aria-label="字重"
@@ -1817,6 +2123,246 @@ export const Inspector = React.memo(function Inspector({
               </div>
             )}
           </section>
+          {clip.kind === 'video' && (
+            <section className="ins-sec">
+              <div className="ins-sec-head">
+                <h4>变速与定格</h4>
+                {clip.props.freezeFrame !== undefined ? (
+                  <button
+                    type="button"
+                    className="button tiny primary"
+                    disabled={clip.locked}
+                    onClick={() => propsPatch({ freezeFrame: undefined, muted: false }, '取消定格帧')}
+                  >
+                    <Snowflake size={10} /> 定格 F{Math.round(Number(clip.props.freezeFrame))} · 取消
+                  </button>
+                ) : (
+                  onFreezeFrame && (
+                    <button
+                      type="button"
+                      className="button tiny subtle"
+                      disabled={clip.locked}
+                      title="在当前播放头插入 2 秒定格画面 (F)"
+                      onClick={() => onFreezeFrame(clip)}
+                    >
+                      <Snowflake size={10} /> 定格当前帧 F
+                    </button>
+                  )
+                )}
+              </div>
+              <div className="ins-inline-row" style={{ marginBottom: 4 }}>
+                <span>倍速</span>
+                <div className="ins-mini-seg" style={{ flex: 1 }}>
+                  {[0.5, 1, 1.5, 2, 4].map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      disabled={clip.locked || clip.props.freezeFrame !== undefined}
+                      className={Math.abs(Number(clip.props.playbackRate ?? 1) - r) < 0.01 ? 'active' : ''}
+                      onClick={() =>
+                        onEdit(`调整倍速为 ${r}x`, changeClipSpeedOperations(sequence, clip, r))
+                      }
+                    >
+                      {r}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <ScrubInput
+                prefix="速"
+                label="精确播放倍速"
+                value={Number(Number(clip.props.playbackRate ?? 1).toFixed(2))}
+                suffix="x"
+                min={0.25}
+                max={4}
+                step={0.05}
+                disabled={clip.locked || clip.props.freezeFrame !== undefined}
+                onCommit={(v) =>
+                  onEdit(`调整倍速为 ${v}x`, changeClipSpeedOperations(sequence, clip, v))
+                }
+              />
+            </section>
+          )}
+          <PropToggleSection
+            title="四边裁剪 (Crop)"
+            enabled={
+              Number(clip.props.cropTop || 0) > 0 ||
+              Number(clip.props.cropRight || 0) > 0 ||
+              Number(clip.props.cropBottom || 0) > 0 ||
+              Number(clip.props.cropLeft || 0) > 0
+            }
+            disabled={clip.locked}
+            onToggle={(next) =>
+              propsPatch(
+                next
+                  ? { cropTop: 6, cropRight: 6, cropBottom: 6, cropLeft: 6 }
+                  : { cropTop: 0, cropRight: 0, cropBottom: 0, cropLeft: 0 },
+                next ? '启用四边裁剪' : '清除四边裁剪',
+              )
+            }
+          >
+            <div className="ins-grid-2">
+              <ScrubInput
+                prefix="上"
+                label="上裁剪"
+                value={Number(clip.props.cropTop || 0)}
+                min={0}
+                max={48}
+                suffix="%"
+                disabled={clip.locked}
+                onCommit={(v) => prop('cropTop', v)}
+              />
+              <ScrubInput
+                prefix="下"
+                label="下裁剪"
+                value={Number(clip.props.cropBottom || 0)}
+                min={0}
+                max={48}
+                suffix="%"
+                disabled={clip.locked}
+                onCommit={(v) => prop('cropBottom', v)}
+              />
+              <ScrubInput
+                prefix="左"
+                label="左裁剪"
+                value={Number(clip.props.cropLeft || 0)}
+                min={0}
+                max={48}
+                suffix="%"
+                disabled={clip.locked}
+                onCommit={(v) => prop('cropLeft', v)}
+              />
+              <ScrubInput
+                prefix="右"
+                label="右裁剪"
+                value={Number(clip.props.cropRight || 0)}
+                min={0}
+                max={48}
+                suffix="%"
+                disabled={clip.locked}
+                onCommit={(v) => prop('cropRight', v)}
+              />
+            </div>
+          </PropToggleSection>
+          <PropToggleSection
+            title="形状羽化遮罩 (Mask)"
+            enabled={Boolean(clip.props.maskType && clip.props.maskType !== 'none')}
+            disabled={clip.locked}
+            onToggle={(next) =>
+              propsPatch(
+                next
+                  ? {
+                      maskType: 'rect',
+                      maskX: 50,
+                      maskY: 50,
+                      maskWidth: 68,
+                      maskHeight: 68,
+                      maskRotation: 0,
+                      maskRadius: 10,
+                      maskFeather: 4,
+                      maskInvert: false,
+                    }
+                  : { maskType: 'none' },
+                next ? '添加形状遮罩' : '移除遮罩',
+              )
+            }
+          >
+            <div className="ins-pill-grid" style={{ marginBottom: 6 }}>
+              {MASK_PRESETS.filter((m) => m.id !== 'none').map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  disabled={clip.locked}
+                  className={String(clip.props.maskType || 'none') === m.id ? 'active' : ''}
+                  onClick={() => prop('maskType', m.id as MaskType)}
+                >
+                  {m.name}
+                </button>
+              ))}
+            </div>
+            <div className="ins-grid-2">
+              <ScrubInput
+                prefix="X"
+                label="遮罩中心 X"
+                value={Math.round(Number(clip.props.maskX ?? 50))}
+                min={0}
+                max={100}
+                suffix="%"
+                disabled={clip.locked}
+                onCommit={(v) => prop('maskX', v)}
+              />
+              <ScrubInput
+                prefix="Y"
+                label="遮罩中心 Y"
+                value={Math.round(Number(clip.props.maskY ?? 50))}
+                min={0}
+                max={100}
+                suffix="%"
+                disabled={clip.locked}
+                onCommit={(v) => prop('maskY', v)}
+              />
+              <ScrubInput
+                prefix="宽"
+                label="遮罩宽度"
+                value={Math.round(Number(clip.props.maskWidth ?? 68))}
+                min={2}
+                max={180}
+                suffix="%"
+                disabled={clip.locked}
+                onCommit={(v) => prop('maskWidth', v)}
+              />
+              <ScrubInput
+                prefix="高"
+                label="遮罩高度"
+                value={Math.round(Number(clip.props.maskHeight ?? 68))}
+                min={2}
+                max={180}
+                suffix="%"
+                disabled={clip.locked}
+                onCommit={(v) => prop('maskHeight', v)}
+              />
+            </div>
+            <CompactSliderRow
+              label="羽化"
+              value={Number(clip.props.maskFeather ?? 0)}
+              min={0}
+              max={60}
+              suffix="px"
+              disabled={clip.locked}
+              onChange={(v) => prop('maskFeather', v)}
+            />
+            <div className="ins-grid-2">
+              <ScrubInput
+                prefix="旋"
+                label="遮罩旋转"
+                value={Math.round(Number(clip.props.maskRotation ?? 0))}
+                min={-180}
+                max={180}
+                suffix="°"
+                disabled={clip.locked}
+                onCommit={(v) => prop('maskRotation', v)}
+              />
+              <ScrubInput
+                prefix="圆"
+                label="遮罩圆角"
+                value={Math.round(Number(clip.props.maskRadius ?? 0))}
+                min={0}
+                max={50}
+                suffix="%"
+                disabled={clip.locked}
+                onCommit={(v) => prop('maskRadius', v)}
+              />
+            </div>
+            <label className="generation-toggle" style={{ marginTop: 4, fontSize: 11 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(clip.props.maskInvert)}
+                disabled={clip.locked}
+                onChange={(e) => prop('maskInvert', e.target.checked)}
+              />
+              <span>反选遮罩（挖空内部区域）</span>
+            </label>
+          </PropToggleSection>
           {renderOpacityAndBlend()}
           {renderTransitionSection()}
           {renderTimeAndLayer()}
@@ -2016,6 +2562,18 @@ export const Inspector = React.memo(function Inspector({
           )}
           <section className="ins-sec">
             <h4>{preset.name} · 参数</h4>
+            {(preset.category === 'titles' || preset.category === 'captions' || preset.category === 'graphics') && (
+              <div style={{ marginBottom: 8 }}>
+                <div style={{ fontSize: 10.5, color: 'var(--text-3)', marginBottom: 4 }}>组件字体</div>
+                <FontPicker
+                  value={String(clip.props.fontFamily || 'sans')}
+                  fonts={fonts}
+                  disabled={clip.locked}
+                  onChange={(family) => prop('fontFamily', family)}
+                  onImportFont={onImportFont}
+                />
+              </div>
+            )}
             <fieldset disabled={clip.locked} className="preset-inspector">
               <PresetControls
                 key={clip.id}

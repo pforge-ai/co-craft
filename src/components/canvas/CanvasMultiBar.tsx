@@ -22,6 +22,10 @@ import type {
   ChatContextRef,
   Clip,
 } from '../../core/types';
+import {
+  buildIndexedPromptRefs,
+  suggestDirectorPromptTemplates,
+} from '../../core/promptRefs';
 import type { CompositeShot } from '../../core/storyboard';
 import type { CanvasPt } from '../CanvasWiresLayer';
 import type { CanvasMultiSelectionSummary } from './types';
@@ -102,6 +106,9 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
   const canFirstLastVideo = imgCount === 2;
   const canMultiRefImage = imgCount >= 2;
   const canMultiRefVideo = imgCount >= 3;
+  const canOmniRefVideo =
+    (videoNodeKeys.length > 0 || audioNodeKeys.length > 0) &&
+    imgCount + videoNodeKeys.length + audioNodeKeys.length >= 2;
   const canMotionAnimate = imgCount === 1 && videoNodeKeys.length === 1;
   const canLipSync = imgCount === 1 && audioNodeKeys.length === 1;
   const canBridgeTwoVideos = videoAssetIds.length === 2 && Boolean(onBridgeTwoVideos);
@@ -115,6 +122,7 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
     canImgTextCombo ||
     canFirstLastVideo ||
     canMultiRefImage ||
+    canOmniRefVideo ||
     canMotionAnimate ||
     canLipSync ||
     canBridgeTwoVideos ||
@@ -122,7 +130,6 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
     canSpatial25D ||
     canTriageImages ||
     canAutoTag;
-  const promptSummary = labels.slice(0, 4).join(' + ');
 
   return (
     <div
@@ -139,7 +146,7 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
           <button
             type="button"
             className="cc-multi-ai"
-            title="将所选图片与脚本文本自动连入原位改图/生图工坊卡"
+            title="将所选图片与脚本文本连入 AI 生图节点"
             onClick={() =>
               onSpawnGeneratorNode({
                 use: 'image',
@@ -150,12 +157,12 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
               })
             }
           >
-            <Sparkles size={11} /> 图+文生图卡
+            <Sparkles size={11} /> AI 改图
           </button>
           <button
             type="button"
             className="cc-multi-ai"
-            title="将所选图片作首帧、脚本文本作运镜提示，原地建图生视频工坊卡"
+            title="将所选图片作首帧、脚本文本作运镜提示，建 AI 生视频节点"
             onClick={() =>
               onSpawnGeneratorNode({
                 use: 'video',
@@ -166,7 +173,7 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
               })
             }
           >
-            <Clapperboard size={11} /> 图+文生视频
+            <Clapperboard size={11} /> AI 生视频
           </button>
         </>
       )}
@@ -175,8 +182,22 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
         <button
           type="button"
           className="cc-multi-ai"
-          title="在画布右侧原地创建首尾帧视频工坊卡（左图为首帧、右图为尾帧，支持一键互换）"
-          onClick={() =>
+          title="以左图为首帧、右图为尾帧创建 AI 生视频节点（支持一键互换首尾）"
+          onClick={() => {
+            const refs = buildIndexedPromptRefs(
+              sourceNodeKeys.slice(0, 2).map((k, idx) => ({
+                kind: 'image' as const,
+                label: labels[idx] || `图${idx + 1}`,
+                slot: idx === 0 ? ('first-frame' as const) : ('last-frame' as const),
+                nodeKey: k,
+              })),
+            );
+            const starter = suggestDirectorPromptTemplates({
+              use: 'video',
+              action: 'first-last-video',
+              refs,
+              hasLastFrame: true,
+            })[0]?.prompt;
             onSpawnGeneratorNode({
               use: 'video',
               action: 'first-last-video',
@@ -185,12 +206,10 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
                 { nodeKey: sourceNodeKeys[1], slot: 'last-frame' },
                 ...textInputs,
               ],
-              prompt:
-                textJoined ||
-                `从「${labels[0]}」自然运镜过渡到「${labels[1]}」，电影级连贯镜头运动`,
+              prompt: textJoined || starter || '',
               placement: anchorPlacement,
-            })
-          }
+            });
+          }}
         >
           <Clapperboard size={11} /> 首尾帧生视频
         </button>
@@ -200,8 +219,20 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
         <button
           type="button"
           className="cc-multi-ai"
-          title={`在画布右侧原地创建多图融合工坊卡，自动汇入 ${Math.min(imgCount, 6)} 张参考图${textNodeKeys.length ? `与 ${textNodeKeys.length} 份文本` : ''}`}
-          onClick={() =>
+          title={`以所选 ${Math.min(imgCount, 6)} 张图作为参考创建 AI 生图节点（支持 @图1/@图2 精准指代）`}
+          onClick={() => {
+            const refs = buildIndexedPromptRefs(
+              sourceNodeKeys.slice(0, 6).map((k, idx) => ({
+                kind: 'image' as const,
+                label: labels[idx] || `图${idx + 1}`,
+                nodeKey: k,
+              })),
+            );
+            const starter = suggestDirectorPromptTemplates({
+              use: 'image',
+              action: 'multi-ref-image',
+              refs,
+            })[0]?.prompt;
             onSpawnGeneratorNode({
               use: 'image',
               action: 'multi-ref-image',
@@ -215,23 +246,33 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
                 })),
                 ...textInputs,
               ],
-              prompt:
-                textJoined ||
-                `融合 ${promptSummary} 的角色主体与视觉风格，生成统一构图的电影关键帧`,
+              prompt: textJoined || starter || '',
               placement: anchorPlacement,
-            })
-          }
+            });
+          }}
         >
-          <Sparkles size={11} /> 多图融合生图
+          <Sparkles size={11} /> 多图生图
         </button>
       )}
 
-      {canMultiRefVideo && (
+      {canMultiRefVideo && !canOmniRefVideo && (
         <button
           type="button"
           className="cc-multi-ai"
-          title={`在画布右侧原地创建多参考一致性视频工坊卡（${Math.min(imgCount, 4)} 张参考图）`}
-          onClick={() =>
+          title={`以所选 ${Math.min(imgCount, 4)} 张参考图创建 AI 生视频节点（支持 @图1/@图2 指代）`}
+          onClick={() => {
+            const refs = buildIndexedPromptRefs(
+              sourceNodeKeys.slice(0, 4).map((k, idx) => ({
+                kind: 'image' as const,
+                label: labels[idx] || `图${idx + 1}`,
+                nodeKey: k,
+              })),
+            );
+            const starter = suggestDirectorPromptTemplates({
+              use: 'video',
+              action: 'ref-video',
+              refs,
+            })[0]?.prompt;
             onSpawnGeneratorNode({
               use: 'video',
               action: 'ref-video',
@@ -239,12 +280,58 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
                 ...sourceNodeKeys.slice(0, 4).map((k) => ({ nodeKey: k, slot: 'subject' as const })),
                 ...textInputs,
               ],
-              prompt: textJoined || `保持 ${promptSummary} 的外观与风格一致，电影感动态镜头表现`,
+              prompt: textJoined || starter || '',
               placement: anchorPlacement,
-            })
-          }
+            });
+          }}
         >
-          <Clapperboard size={11} /> 参考生视频
+          <Clapperboard size={11} /> AI 生视频
+        </button>
+      )}
+
+      {canOmniRefVideo && (
+        <button
+          type="button"
+          className="cc-multi-ai"
+          title="将所选图片、参考视频与参考音频统一连入 AI 生视频节点（支持 @图1/@视频1/@音频1 精准编写提示词）"
+          onClick={() => {
+            const refs = buildIndexedPromptRefs([
+              ...sourceNodeKeys.slice(0, 9).map((k, idx) => ({
+                kind: 'image' as const,
+                label: labels[idx] || `图${idx + 1}`,
+                nodeKey: k,
+              })),
+              ...videoNodeKeys.slice(0, 3).map((k, idx) => ({
+                kind: 'video' as const,
+                label: `视频${idx + 1}`,
+                nodeKey: k,
+              })),
+              ...audioNodeKeys.slice(0, 3).map((k, idx) => ({
+                kind: 'audio' as const,
+                label: `音频${idx + 1}`,
+                nodeKey: k,
+              })),
+            ]);
+            const starter = suggestDirectorPromptTemplates({
+              use: 'video',
+              action: 'omni-ref-video',
+              refs,
+            })[0]?.prompt;
+            onSpawnGeneratorNode({
+              use: 'video',
+              action: 'omni-ref-video',
+              inputs: [
+                ...sourceNodeKeys.slice(0, 9).map((k) => ({ nodeKey: k, slot: 'subject' as const })),
+                ...videoNodeKeys.slice(0, 3).map((k) => ({ nodeKey: k, slot: 'ref-video' as const })),
+                ...audioNodeKeys.slice(0, 3).map((k) => ({ nodeKey: k, slot: 'ref-audio' as const })),
+                ...textInputs,
+              ],
+              prompt: textJoined || starter || '',
+              placement: anchorPlacement,
+            });
+          }}
+        >
+          <Sparkles size={11} /> AI 生视频
         </button>
       )}
 
@@ -253,7 +340,7 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
           <button
             type="button"
             className="cc-multi-ai"
-            title="将所选角色图与驱动视频连入动作迁移工坊卡（百炼 wan2.2-animate-move）"
+            title="用所选视频的动作驱动角色图生成动态视频"
             onClick={() =>
               onSpawnGeneratorNode({
                 use: 'video',
@@ -273,7 +360,7 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
           <button
             type="button"
             className="cc-multi-ai"
-            title="保留原片视频背景光影，将主角替换为所选角色图（百炼 wan2.2-animate-mix）"
+            title="保留原视频场景与光影，将主角替换为所选角色图"
             onClick={() =>
               onSpawnGeneratorNode({
                 use: 'video',
@@ -297,7 +384,7 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
         <button
           type="button"
           className="cc-multi-ai"
-          title="将所选角色人像与配音波形连入音频驱动对口型工坊卡（L2 极低费 · wan2.2-s2v）"
+          title="用所选音频驱动人像开口说话"
           onClick={() =>
             onSpawnGeneratorNode({
               use: 'video',
@@ -312,7 +399,7 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
             })
           }
         >
-          <AudioLines size={11} /> 音频对口型
+          <AudioLines size={11} /> 对口型
         </button>
       )}
 
@@ -320,10 +407,10 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
         <button
           type="button"
           className="cc-multi-ai"
-          title="用 FFmpeg 自动抽取左视频尾帧 + 右视频首帧，原地连入首尾帧过渡视频工坊卡"
+          title="自动抽取左视频尾帧与右视频首帧，生成流畅过渡镜头"
           onClick={() => onBridgeTwoVideos?.(videoAssetIds[0], videoAssetIds[1], anchorPlacement)}
         >
-          <Clapperboard size={11} /> 尾接首过渡视频
+          <Clapperboard size={11} /> 尾接首过渡
         </button>
       )}
 
@@ -331,7 +418,7 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
         <button
           type="button"
           className="cc-multi-ai"
-          title="按音频时长自动撑开画面（声定画长），附加 L1 呼吸运镜与颗粒并同步字幕"
+          title="按音频时长自动对齐画面并生成带字幕分镜"
           onClick={() => onCombineVisualAudio?.(visualAssetIds[0], audioAssetIds[0])}
         >
           <AudioLines size={11} /> 合为带声分镜
@@ -342,30 +429,30 @@ export const CanvasMultiBar = React.memo(function CanvasMultiBar({
         <button
           type="button"
           className="cc-multi-ai"
-          title="零视频费把所选 2–4 张平面图按 Z 轴纵深立进统一空间摄影棚，自动配真 3D 电影推镜与体积粒子（¥0）"
+          title="把所选 2–4 张图片按前后景纵深合成为 2.5D 立体空间镜"
           onClick={() => onCreateSpatial25D?.(imageAssetIds.slice(0, 4), anchorPlacement)}
         >
-          <Box size={11} /> 立为 2.5D 空间镜
+          <Box size={11} /> 2.5D 立体景深
         </button>
       )}
 
       {canTriageImages && (
         <button
           type="button"
-          title="对比所选候选图并标星推荐最佳帧（默认本地免费评分，开启 System 1 后启用 Noul+Score 畸变质检）"
+          title="对比所选候选图并标星推荐最佳帧"
           onClick={() => onTriageAssets?.(imageAssetIds)}
         >
-          <Star size={11} /> 质检挑优
+          <Star size={11} /> 挑最佳帧
         </button>
       )}
 
       {canAutoTag && (
         <button
           type="button"
-          title="按需为所选素材标记创作角色（角色/场景/道具/配音/配乐；默认本地免费，绝不静默刷 API）"
+          title="自动为所选素材标记用途（角色 / 场景 / 道具 / 配音 / 配乐）"
           onClick={() => onAutoTagAssets?.(allSelectedAssetIds)}
         >
-          <Tag size={11} /> 智能标角色
+          <Tag size={11} /> 标记用途
         </button>
       )}
 

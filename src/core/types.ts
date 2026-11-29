@@ -74,6 +74,8 @@ export type CanvasGeneratorInputSlot =
   | 'prompt-text'
   | 'motion-video'
   | 'driver-audio'
+  | 'ref-video'
+  | 'ref-audio'
   | 'source';
 
 export interface CanvasGeneratorInput {
@@ -90,6 +92,7 @@ export type CanvasGeneratorAction =
   | 'image-to-video'
   | 'first-last-video'
   | 'ref-video'
+  | 'omni-ref-video'
   | 'motion-transfer'
   | 'character-replace'
   | 'lip-sync'
@@ -141,6 +144,7 @@ export interface AssetLineageRef {
     | 'spatial-25d'
     | 'ai-generate'
     | 'first-last-frame'
+    | 'omni-ref-video'
     | 'motion-transfer'
     | 'character-replace'
     | 'lip-sync'
@@ -379,7 +383,73 @@ export interface CodeComponent {
   props: Record<string, string | number | boolean>;
 }
 
-export type TransitionType = 'dissolve' | 'fade' | 'slide-left' | 'zoom-in' | 'blur' | 'wipe';
+export type FontSource = 'builtin' | 'custom' | 'system';
+
+export type FontCategory = 'sans' | 'serif' | 'display' | 'handwriting' | 'mono';
+
+export interface FontEntry {
+  id: string;
+  name: string;
+  /** CSS font-family name used in @font-face and styles */
+  family: string;
+  source: FontSource;
+  category: FontCategory;
+  /** Optional relative route served by MediaServer (e.g. 'fonts/builtin/SmileySans.woff2') */
+  urlPath?: string;
+  /** Absolute disk path (main-process use; omitted or safe-filtered if needed) */
+  filePath?: string;
+  weights?: number[];
+  previewSample?: string;
+  license?: string;
+  scope?: 'builtin' | 'user' | 'project' | 'system';
+}
+
+export type TransitionType =
+  | 'dissolve'
+  | 'fade'
+  | 'fade-white'
+  | 'slide-left'
+  | 'slide-right'
+  | 'slide-up'
+  | 'slide-down'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'spin-zoom'
+  | 'blur'
+  | 'wipe'
+  | 'wipe-up'
+  | 'iris-circle'
+  | 'diamond-wipe'
+  | 'blinds'
+  | 'split-open'
+  | 'glitch'
+  | 'film-burn'
+  | 'light-flash';
+
+export type MaskType = 'none' | 'rect' | 'ellipse' | 'linear' | 'diamond' | 'star';
+
+export type ColorLookId =
+  | 'none'
+  | 'cinema-teal-orange'
+  | 'kodak-warm'
+  | 'fuji-fresh'
+  | 'wong-emerald'
+  | 'nolan-steel'
+  | 'noir-bw'
+  | 'airy-jp'
+  | 'vintage-vhs'
+  | 'obsidian-gold'
+  | 'cyber-neon'
+  | 'warm-documentary'
+  | 'pastel-dream';
+
+export interface TimelineMarker {
+  id: string;
+  frame: number;
+  label: string;
+  color?: string;
+  note?: string;
+}
 
 export interface ClipTransition {
   type: TransitionType;
@@ -460,9 +530,12 @@ export interface Clip {
     color?: string;
     background?: string;
     fontSize?: number;
+    fontFamily?: string;
+    textStylePreset?: string;
     align?: 'left' | 'center' | 'right';
     position?: 'center' | 'bottom' | 'top';
     volume?: number;
+    pan?: number;
     fadeIn?: number;
     fadeOut?: number;
     opacity?: number;
@@ -472,8 +545,39 @@ export interface Clip {
     focalX?: number;
     focalY?: number;
     fit?: 'cover' | 'contain';
-    animation?: 'fade' | 'rise' | 'type' | 'none';
+    /** Playback speed multiplier (0.25 .. 4.0) for video/audio clips */
+    playbackRate?: number;
+    /** Freeze video clip at a specific source frame (0-based local frame in source media) */
+    freezeFrame?: number;
+    /** Four-sided visual crop percentages (0 .. 48) */
+    cropTop?: number;
+    cropRight?: number;
+    cropBottom?: number;
+    cropLeft?: number;
+    /** Shape/gradient mask with feathering & inversion */
+    maskType?: MaskType;
+    maskX?: number;
+    maskY?: number;
+    maskWidth?: number;
+    maskHeight?: number;
+    maskRotation?: number;
+    maskRadius?: number;
+    maskFeather?: number;
+    maskInvert?: boolean;
+    /** Built-in cinema color look preset & optional custom .cube LUT payload */
+    colorLook?: ColorLookId;
+    colorLookIntensity?: number;
+    lutName?: string;
+    lutMatrix?: number[];
+    /** Visual finishing effects */
+    rgbSplit?: number;
+    bloom?: number;
+    letterbox?: number;
+    scanlines?: number;
+    lightLeak?: number;
+    animation?: 'fade' | 'rise' | 'type' | 'pop' | 'blur-in' | 'none';
     template?: string;
+    stickerId?: string;
     [key: string]: unknown;
   };
 }
@@ -488,6 +592,11 @@ export interface Sequence {
   background: string;
   /** Optional dynamic named multi-track definitions (video/overlay, caption, audio). Backward-compatible when omitted. */
   tracks?: TimelineTrackDef[];
+  /** Timeline markers (beat sync, chapter points, review notes) */
+  markers?: TimelineMarker[];
+  /** Optional work-area In/Out range in frames (used for loop playback & range export) */
+  inFrame?: number | null;
+  outFrame?: number | null;
   mutedTracks?: Track[];
   /** Soloed tracks: when non-empty, only listed tracks (unless muted) render in preview & export. */
   soloTracks?: Track[];
@@ -524,6 +633,8 @@ export interface Project {
   canvasGenerators?: CanvasGeneratorNode[];
   /** Collapsed semantic zone IDs on the Create Canvas ('context' | 'explore' | 'shots'). */
   canvasCollapsedZones?: string[];
+  /** Custom imported fonts bundled with this project for guaranteed preview & MP4 export parity. */
+  fonts?: FontEntry[];
   workflowIntent?: 'product-demo' | 'explainer' | 'story-film' | 'blank';
   modelDefaults?: Partial<Record<ModelUse, string>>;
 }
@@ -650,6 +761,10 @@ export interface GenerationCanvasMeta {
   sourceNodeKeys?: string[];
   /** Reference asset IDs used in this generation */
   referenceAssetIds?: string[];
+  /** Reference video asset IDs for multimodal video generation (MiniMax-H3 / Seedance / Wan 3.0) */
+  referenceVideoAssetIds?: string[];
+  /** Reference audio asset IDs for multimodal video generation (MiniMax-H3 / Seedance / Wan 3.0) */
+  referenceAudioAssetIds?: string[];
   /** Last frame asset ID for first/last-frame video bridging */
   lastFrameAssetId?: string;
   /** Driving motion/reference video asset ID for motion transfer or character replacement */
@@ -807,6 +922,32 @@ export interface McpServerStatus {
   lastCheckedAt?: string;
 }
 
+export type MediaStorageProviderPreset =
+  | 'volc-tos'
+  | 'aliyun-oss'
+  | 'tencent-cos'
+  | 'cloudflare-r2'
+  | 'google-gcs'
+  | 'custom';
+
+export interface MediaStorageSettings {
+  enabled: boolean;
+  preset: MediaStorageProviderPreset;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  accessKeyId?: string;
+  /** Write-only when saving from Settings UI; never returned back to renderer */
+  secretAccessKey?: string;
+  hasSecretAccessKey?: boolean;
+  /** false = virtual-hosted (Volcengine TOS / Aliyun OSS / Tencent COS); true = path-style (R2 / GCS / MinIO) */
+  pathStyle?: boolean;
+  /** Optional public CDN prefix; when omitted, CoCraft generates a private 15-min SigV4 presigned HTTPS URL */
+  publicBaseUrl?: string;
+  prefix?: string;
+  expiresSeconds?: number;
+}
+
 export interface Settings {
   schemaVersion?: 2;
   providers: ProviderConnection[];
@@ -833,6 +974,8 @@ export interface Settings {
   mcpServers?: McpServerConfig[];
   /** Strictly optional, default-OFF 3-Tier System 1 decision engine settings */
   system1?: System1Settings;
+  /** Optional S3-compatible temporary object storage (Volcengine TOS / Aliyun OSS / COS / R2 / GCS) for cloud models requiring web URLs */
+  mediaStorage?: MediaStorageSettings;
 }
 
 export type EditOperation =
@@ -854,6 +997,7 @@ export type EditOperation =
         canvasHiddenNodeIds?: string[];
         canvasGenerators?: CanvasGeneratorNode[];
         canvasCollapsedZones?: string[];
+        fonts?: FontEntry[];
         modelDefaults?: Partial<Record<ModelUse, string>>;
       };
     }
@@ -919,6 +1063,7 @@ export interface EditRequest {
 
 export interface BootData {
   studioMedia: Asset[];
+  fonts?: FontEntry[];
   projects: ProjectSummary[];
   current: ProjectEnvelope;
   settings: Settings;

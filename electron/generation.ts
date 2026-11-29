@@ -2,20 +2,23 @@ import { nativeImage } from 'electron';
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { createReadStream, createWriteStream, constants } from 'node:fs';
-import { mkdir, readFile, writeFile, copyFile, rename, rm, open, link } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, copyFile, rename, rm, open, link, stat } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { join, extname } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { binary, importMedia, run } from './media';
+import { uploadTempMediaToS3 } from './media-storage';
 import { ProjectStore, atomicJSON } from './store';
 import type { SettingsStore } from './settings';
 import type { JobService } from './jobs';
 import {
   detectAudioExtension,
   getProviderDriver,
+  type EncodedMediaFile,
   type EncodedReferenceImage,
+  type PreparedInlineMedia,
   type ProviderHttp,
   type ProviderRequestOptions,
 } from './providers';
@@ -51,6 +54,8 @@ export interface GenerationRequest {
   assetId?: string;
   referenceAssetId?: string;
   referenceAssetIds?: string[];
+  referenceVideoAssetIds?: string[];
+  referenceAudioAssetIds?: string[];
   lastFrameAssetId?: string;
   motionVideoAssetId?: string;
   driverAudioAssetId?: string;
@@ -247,21 +252,152 @@ function sameConnection(a: ProviderConnection, b: GenerationSnapshot['provider']
   return a.id === b.id && a.protocol === b.protocol && providerBase(a.baseUrl) === providerBase(b.baseUrl);
 }
 
-function normalizedReferenceIds(req: Pick<GenerationRequest, 'referenceAssetId' | 'referenceAssetIds'>): string[] {
+function normalizedAssetIdList(raw?: string[]): string[] {
+  if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  if (Array.isArray(req.referenceAssetIds)) {
-    for (const id of req.referenceAssetIds) {
-      if (typeof id === 'string' && id.trim() && !seen.has(id.trim())) {
-        seen.add(id.trim());
-        out.push(id.trim());
-      }
+  for (const id of raw) {
+    if (typeof id === 'string' && id.trim() && !seen.has(id.trim())) {
+      seen.add(id.trim());
+      out.push(id.trim());
     }
   }
+  return out;
+}
+
+function normalizedReferenceIds(req: Pick<GenerationRequest, 'referenceAssetId' | 'referenceAssetIds'>): string[] {
+  const out = normalizedAssetIdList(req.referenceAssetIds);
+  const seen = new Set(out);
   if (typeof req.referenceAssetId === 'string' && req.referenceAssetId.trim() && !seen.has(req.referenceAssetId.trim())) {
     out.unshift(req.referenceAssetId.trim());
   }
   return out;
+}
+
+function safeMediaFileName(asset: Pick<Asset, 'id' | 'name' | 'path'>, fallbackExt: string): string {
+  const ext = extname(asset.path).toLowerCase() || fallbackExt;
+  const stem = (asset.name || asset.id)
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  return `${stem || asset.id}${ext}`;
+}
+
+export async function prepareInlineMediaDataUri(
+  file: EncodedMediaFile,
+  dir: string,
+  maxRawBytes: number,
+  signal: AbortSignal,
+): Promise<PreparedInlineMedia> {
+  signal.throwIfAborted();
+  const info = await stat(file.filePath);
+  const ext = extname(file.filePath).toLowerCase();
+  const stem =
+    (file.fileName || file.assetId)
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '') || file.assetId;
+
+  if (file.kind === 'video') {
+    if (info.size > maxRawBytes || ext !== '.mp4') {
+      const outPath = join(dir, `${uid('ref-vid')}.mp4`);
+      try {
+        await run(
+          binary('ffmpeg'),
+          [
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-y',
+            '-i',
+            file.filePath,
+            '-t',
+            '15',
+            '-vf',
+            "scale=-2:'trunc(min(720,ih)/2)*2'",
+            '-c:v',
+            'libx264',
+            '-preset',
+            'fast',
+            '-crf',
+            '26',
+            '-pix_fmt',
+            'yuv420p',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '128k',
+            '-movflags',
+            '+faststart',
+            outPath,
+          ],
+          { signal },
+        );
+        const buffer = await readFile(outPath);
+        return {
+          buffer,
+          mime: 'video/mp4',
+          dataUri: `data:video/mp4;base64,${buffer.toString('base64')}`,
+          fileName: `${stem}.mp4`,
+        };
+      } finally {
+        await rm(outPath, { force: true }).catch(() => {});
+      }
+    }
+    const buffer = await readFile(file.filePath);
+    return {
+      buffer,
+      mime: 'video/mp4',
+      dataUri: `data:video/mp4;base64,${buffer.toString('base64')}`,
+      fileName: `${stem}.mp4`,
+    };
+  }
+
+  if (info.size > maxRawBytes || !['.mp3', '.wav'].includes(ext)) {
+    const outPath = join(dir, `${uid('ref-aud')}.mp3`);
+    try {
+      await run(
+        binary('ffmpeg'),
+        [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-y',
+          '-i',
+          file.filePath,
+          '-t',
+          '15',
+          '-vn',
+          '-c:a',
+          'libmp3lame',
+          '-b:a',
+          '128k',
+          outPath,
+        ],
+        { signal },
+      );
+      const buffer = await readFile(outPath);
+      return {
+        buffer,
+        mime: 'audio/mpeg',
+        dataUri: `data:audio/mpeg;base64,${buffer.toString('base64')}`,
+        fileName: `${stem}.mp3`,
+      };
+    } finally {
+      await rm(outPath, { force: true }).catch(() => {});
+    }
+  }
+
+  const buffer = await readFile(file.filePath);
+  const mime = ext === '.mp3' ? 'audio/mpeg' : 'audio/wav';
+  return {
+    buffer,
+    mime,
+    dataUri: `data:${mime};base64,${buffer.toString('base64')}`,
+    fileName: `${stem}${ext}`,
+  };
 }
 
 async function imageData(
@@ -532,6 +668,8 @@ export class GenerationService {
       model: { ...model, parameters: modelParameters(model.adapter, model.parameters) },
     };
     const refIds = normalizedReferenceIds(input);
+    const refVideoIds = normalizedAssetIdList(input.referenceVideoAssetIds);
+    const refAudioIds = normalizedAssetIdList(input.referenceAudioAssetIds);
     const lastFrameId = typeof input.lastFrameAssetId === 'string' && input.lastFrameAssetId.trim() ? input.lastFrameAssetId.trim() : undefined;
     const motionVideoId =
       typeof input.motionVideoAssetId === 'string' && input.motionVideoAssetId.trim()
@@ -557,6 +695,8 @@ export class GenerationService {
       assetId: input.assetId,
       referenceAssetId: refIds[0],
       ...(refIds.length ? { referenceAssetIds: refIds } : {}),
+      ...(refVideoIds.length ? { referenceVideoAssetIds: refVideoIds } : {}),
+      ...(refAudioIds.length ? { referenceAudioAssetIds: refAudioIds } : {}),
       ...(lastFrameId ? { lastFrameAssetId: lastFrameId } : {}),
       ...(motionVideoId ? { motionVideoAssetId: motionVideoId } : {}),
       ...(driverAudioId ? { driverAudioAssetId: driverAudioId } : {}),
@@ -582,7 +722,7 @@ export class GenerationService {
             },
           }
         : {}),
-      ...(input.canvas || refIds.length || lastFrameId || motionVideoId || driverAudioId
+      ...(input.canvas || refIds.length || refVideoIds.length || refAudioIds.length || lastFrameId || motionVideoId || driverAudioId
         ? {
             canvas: {
               ...(input.canvas?.placement &&
@@ -601,12 +741,14 @@ export class GenerationService {
                       new Set(
                         input.canvas.sourceNodeKeys
                           .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
-                          .slice(0, 8),
+                          .slice(0, 16),
                       ),
                     ),
                   }
                 : {}),
               ...(refIds.length ? { referenceAssetIds: refIds } : {}),
+              ...(refVideoIds.length ? { referenceVideoAssetIds: refVideoIds } : {}),
+              ...(refAudioIds.length ? { referenceAudioAssetIds: refAudioIds } : {}),
               ...(lastFrameId ? { lastFrameAssetId: lastFrameId } : {}),
               ...(motionVideoId ? { motionVideoAssetId: motionVideoId } : {}),
               ...(driverAudioId ? { driverAudioAssetId: driverAudioId } : {}),
@@ -626,9 +768,19 @@ export class GenerationService {
       throw new Error('请选择项目中的素材');
     if ((refIds.length || lastFrameId) && !['image', 'video'].includes(req.use))
       throw new Error('此用途不支持参考图片');
+    if ((refVideoIds.length || refAudioIds.length) && req.use !== 'video')
+      throw new Error('仅视频生成支持参考视频或参考音频输入');
     for (const rid of refIds) {
       if (!assets.some((a) => a.id === rid && a.kind === 'image'))
         throw new Error('所选参考图片不存在或不是图片素材');
+    }
+    for (const vid of refVideoIds) {
+      if (!assets.some((a) => a.id === vid && a.kind === 'video'))
+        throw new Error('所选参考视频不存在或不是视频素材');
+    }
+    for (const aid of refAudioIds) {
+      if (!assets.some((a) => a.id === aid && a.kind === 'audio'))
+        throw new Error('所选参考音频不存在或不是音频素材');
     }
     if (lastFrameId && !assets.some((a) => a.id === lastFrameId && a.kind === 'image'))
       throw new Error('所选尾帧图片不存在或不是图片素材');
@@ -655,15 +807,58 @@ export class GenerationService {
         'OpenAI 官方 Videos API 已于 2026-09-24 停止提供。请选择百炼、火山方舟、MiniMax 或其他已支持该协议的服务。',
       );
 
-    if ((req.use === 'image' || req.use === 'video') && caps.requiresReference && refIds.length === 0) {
+    const hasMixedMediaInputs = refVideoIds.length > 0 || refAudioIds.length > 0;
+    if (req.use === 'video' && hasMixedMediaInputs) {
+      if (!caps.supportsMixedMediaRefs) {
+        throw new Error(
+          `模型「${resolved.model.modelId}」不支持多模态参考视频/音频输入，请切换至支持全模态参考的模型（如 MiniMax-H3、Seedance 2.5 / 2.0 或 Wan 3.0）`,
+        );
+      }
+      if (refVideoIds.length > 0) {
+        if (!caps.maxReferenceVideos) {
+          throw new Error(`模型「${resolved.model.modelId}」不支持参考视频输入`);
+        }
+        if (refVideoIds.length > caps.maxReferenceVideos) {
+          throw new Error(`模型「${resolved.model.modelId}」最多支持 ${caps.maxReferenceVideos} 段参考视频`);
+        }
+      }
+      if (refAudioIds.length > 0) {
+        if (!caps.maxReferenceAudios) {
+          throw new Error(`模型「${resolved.model.modelId}」不支持参考音频输入`);
+        }
+        if (refAudioIds.length > caps.maxReferenceAudios) {
+          throw new Error(`模型「${resolved.model.modelId}」最多支持 ${caps.maxReferenceAudios} 段参考音频`);
+        }
+      }
+      const totalRefs = refIds.length + refVideoIds.length + refAudioIds.length;
+      if (caps.maxTotalReferences !== undefined && totalRefs > caps.maxTotalReferences) {
+        throw new Error(
+          `模型「${resolved.model.modelId}」图片 + 视频 + 音频参考总数不能超过 ${caps.maxTotalReferences} 个（当前 ${totalRefs} 个）`,
+        );
+      }
+      if (lastFrameId) {
+        throw new Error('首尾帧模式与多模态视频/音频参考互斥，请清除尾帧或切换模式');
+      }
+    }
+
+    const hasAnyMediaRef = refIds.length + refVideoIds.length + refAudioIds.length > 0;
+    const missingRequiredRef =
+      caps.supportsMotionVideo || caps.supportsDriverAudio
+        ? refIds.length === 0
+        : caps.supportsMixedMediaRefs
+          ? !hasAnyMediaRef
+          : refIds.length === 0;
+    if ((req.use === 'image' || req.use === 'video') && caps.requiresReference && missingRequiredRef) {
       throw new Error(
         caps.supportsMotionVideo
           ? `模型「${resolved.model.modelId}」需要连入 1 张角色主体参考图`
           : caps.supportsDriverAudio
             ? `模型「${resolved.model.modelId}」需要连入 1 张角色人像图`
-            : caps.referenceMode === 'multi-ref'
-              ? `模型「${resolved.model.modelId}」需要至少选择 1 张参考图片`
-              : `图生视频模型「${resolved.model.modelId}」需要选择首帧参考图片，或改用文生视频模型`,
+            : caps.supportsMixedMediaRefs
+              ? `模型「${resolved.model.modelId}」需要至少选择 1 个参考素材（图片、视频或音频）`
+              : caps.referenceMode === 'multi-ref'
+                ? `模型「${resolved.model.modelId}」需要至少选择 1 张参考图片`
+                : `图生视频模型「${resolved.model.modelId}」需要选择首帧参考图片，或改用文生视频模型`,
       );
     }
     if (req.use === 'video' && caps.supportsMotionVideo && !motionVideoId) {
@@ -682,6 +877,8 @@ export class GenerationService {
     const neededAssetIds = new Set<string>([
       ...(req.assetId ? [req.assetId] : []),
       ...refIds,
+      ...refVideoIds,
+      ...refAudioIds,
       ...(lastFrameId ? [lastFrameId] : []),
       ...(motionVideoId ? [motionVideoId] : []),
       ...(driverAudioId ? [driverAudioId] : []),
@@ -772,7 +969,7 @@ export class GenerationService {
     return this.jobs.wait(id, signal);
   }
 
-  private createDriverHttp(job: GenerationJob, resolved: Resolved): ProviderHttp {
+  private createDriverHttp(job: GenerationJob, resolved: Resolved, dir: string): ProviderHttp {
     const { model, provider } = resolved;
     const req = job.generation!.request;
     return {
@@ -792,6 +989,22 @@ export class GenerationService {
         jsonRequest(p, path, body, opts?.signal, opts?.baseKind || 'default', opts?.extraHeaders),
       downloadToFile: (url, dest, sig, base) => downloadToFile(url, dest, sig, base),
       assertSafeUrl: (url, base) => assertSafeRemoteUrl(url, base),
+      prepareInlineMedia: (file, maxRawBytes, sig) => prepareInlineMediaDataUri(file, dir, maxRawBytes, sig),
+      uploadTempMediaUrl: async (file, sig) => {
+        const storage = await this.settings.mediaStorageWithSecret();
+        if (!storage) return null;
+        const maxBytes = file.kind === 'video' ? 45 * 1024 * 1024 : 15 * 1024 * 1024;
+        const prepared = await prepareInlineMediaDataUri(file, dir, maxBytes, sig);
+        const uploaded = await uploadTempMediaToS3({
+          config: storage.config,
+          secretAccessKey: storage.secretAccessKey,
+          buffer: prepared.buffer,
+          fileName: prepared.fileName,
+          mime: prepared.mime,
+          signal: sig,
+        });
+        return uploaded.url;
+      },
       onRemoteCreated: async (remote) => {
         await this.jobs.update(job, {
           remote: {
@@ -857,6 +1070,8 @@ export class GenerationService {
           parameters: p,
           referenceAssetId: req.referenceAssetId,
           ...(req.referenceAssetIds?.length ? { referenceAssetIds: req.referenceAssetIds } : {}),
+          ...(req.referenceVideoAssetIds?.length ? { referenceVideoAssetIds: req.referenceVideoAssetIds } : {}),
+          ...(req.referenceAudioAssetIds?.length ? { referenceAudioAssetIds: req.referenceAudioAssetIds } : {}),
           ...(req.lastFrameAssetId ? { lastFrameAssetId: req.lastFrameAssetId } : {}),
           jobId: job.id,
         };
@@ -866,6 +1081,9 @@ export class GenerationService {
         const seenAssetRefs = new Set<string>();
         const seenVaultRefs = new Set<string>();
         const reqRefs = normalizedReferenceIds(req);
+        const reqRefVideos = normalizedAssetIdList(req.referenceVideoAssetIds);
+        const reqRefAudios = normalizedAssetIdList(req.referenceAudioAssetIds);
+        const isOmniMixedVideo = req.use === 'video' && (reqRefVideos.length > 0 || reqRefAudios.length > 0);
         const perfCaps = modelInputCapabilities(model);
         if (req.motionVideoAssetId && reqRefs.length > 0) {
           const viaKind = perfCaps.motionMode === 'mix' ? ('character-replace' as const) : ('motion-transfer' as const);
@@ -899,6 +1117,37 @@ export class GenerationService {
             note: '驱动语音',
           });
           seenAssetRefs.add(req.driverAudioAssetId);
+        } else if (isOmniMixedVideo) {
+          for (const rid of reqRefs) {
+            if (seenAssetRefs.has(rid)) continue;
+            seenAssetRefs.add(rid);
+            derivedFrom.push({
+              assetId: rid,
+              via: 'omni-ref-video',
+              modelOrSkill: model.modelId,
+              note: reqRefs.length > 1 ? '多图参考' : '参考图',
+            });
+          }
+          for (const vid of reqRefVideos) {
+            if (seenAssetRefs.has(vid)) continue;
+            seenAssetRefs.add(vid);
+            derivedFrom.push({
+              assetId: vid,
+              via: 'omni-ref-video',
+              modelOrSkill: model.modelId,
+              note: '参考视频',
+            });
+          }
+          for (const aid of reqRefAudios) {
+            if (seenAssetRefs.has(aid)) continue;
+            seenAssetRefs.add(aid);
+            derivedFrom.push({
+              assetId: aid,
+              via: 'omni-ref-video',
+              modelOrSkill: model.modelId,
+              note: '参考音频',
+            });
+          }
         } else if (req.lastFrameAssetId && reqRefs.length > 0) {
           derivedFrom.push({
             assetId: reqRefs[0],
@@ -945,7 +1194,7 @@ export class GenerationService {
               seenVaultRefs.add(srcKey);
               derivedFrom.push({
                 vaultItemId: srcKey,
-                via: req.lastFrameAssetId ? 'first-last-frame' : 'ai-generate',
+                via: isOmniMixedVideo ? 'omni-ref-video' : req.lastFrameAssetId ? 'first-last-frame' : 'ai-generate',
                 modelOrSkill: model.modelId,
                 note: req.use === 'video' ? '工坊生视频' : req.use === 'speech' ? '工坊配音' : '工坊生图',
               });
@@ -1168,7 +1417,7 @@ export class GenerationService {
     const driver = getProviderDriver(model.adapter);
     if (!driver.generateImage) throw new Error(`适配器「${model.adapter}」不支持图像生成`);
 
-    const http = this.createDriverHttp(job, resolved);
+    const http = this.createDriverHttp(job, resolved, dir);
     const image = await driver.generateImage(
       {
         provider,
@@ -1231,7 +1480,7 @@ export class GenerationService {
     const driver = getProviderDriver(model.adapter);
     if (!driver.generateSpeech) throw new Error(`适配器「${model.adapter}」不支持语音合成`);
 
-    const http = this.createDriverHttp(job, resolved);
+    const http = this.createDriverHttp(job, resolved, dir);
     const out = await driver.generateSpeech(
       {
         provider,
@@ -1283,12 +1532,47 @@ export class GenerationService {
     if (!driver.submitVideo || !driver.pollVideo) {
       throw new Error(`适配器「${model.adapter}」不支持视频生成`);
     }
-    const http = this.createDriverHttp(job, resolved);
+    const http = this.createDriverHttp(job, resolved, dir);
 
     if (!job.remote) {
       await this.jobs.update(job, { stage: '正在提交云端任务' });
       const refIds = normalizedReferenceIds(req);
       const references = await this.encodeReferences(store, job, dir, signal, refIds);
+      const refVideoIds = normalizedAssetIdList(req.referenceVideoAssetIds);
+      const referenceVideos: EncodedMediaFile[] = [];
+      for (const vid of refVideoIds) {
+        const asset = await this.sourceAsset(store, job, vid);
+        const ext = extname(asset.path).toLowerCase();
+        referenceVideos.push({
+          assetId: asset.id,
+          filePath: asset.path,
+          fileName: safeMediaFileName(asset, '.mp4'),
+          mime: ext === '.mov' ? 'video/quicktime' : ext === '.webm' ? 'video/webm' : 'video/mp4',
+          kind: 'video',
+          duration: asset.duration,
+        });
+      }
+      const refAudioIds = normalizedAssetIdList(req.referenceAudioAssetIds);
+      const referenceAudios: EncodedMediaFile[] = [];
+      for (const aid of refAudioIds) {
+        const asset = await this.sourceAsset(store, job, aid);
+        const ext = extname(asset.path).toLowerCase();
+        referenceAudios.push({
+          assetId: asset.id,
+          filePath: asset.path,
+          fileName: safeMediaFileName(asset, '.wav'),
+          mime:
+            ext === '.mp3'
+              ? 'audio/mpeg'
+              : ext === '.m4a'
+                ? 'audio/mp4'
+                : ext === '.ogg'
+                  ? 'audio/ogg'
+                  : 'audio/wav',
+          kind: 'audio',
+          duration: asset.duration,
+        });
+      }
       const lastFrame = req.lastFrameAssetId
         ? await this.encodeReference(store, job, dir, signal, req.lastFrameAssetId)
         : undefined;
@@ -1299,9 +1583,10 @@ export class GenerationService {
         ? {
             assetId: motionAsset.id,
             filePath: motionAsset.path,
-            fileName: motionAsset.name || `${motionAsset.id}${extname(motionAsset.path) || '.mp4'}`,
+            fileName: safeMediaFileName(motionAsset, '.mp4'),
             mime: extname(motionAsset.path).toLowerCase() === '.mov' ? 'video/quicktime' : 'video/mp4',
             kind: 'video' as const,
+            duration: motionAsset.duration,
           }
         : undefined;
       const driverAudAsset = req.driverAudioAssetId
@@ -1311,14 +1596,18 @@ export class GenerationService {
         ? {
             assetId: driverAudAsset.id,
             filePath: driverAudAsset.path,
-            fileName: driverAudAsset.name || `${driverAudAsset.id}${extname(driverAudAsset.path) || '.wav'}`,
+            fileName: safeMediaFileName(driverAudAsset, '.wav'),
             mime: extname(driverAudAsset.path).toLowerCase() === '.mp3' ? 'audio/mpeg' : 'audio/wav',
             kind: 'audio' as const,
+            duration: driverAudAsset.duration,
           }
         : undefined;
       signal.throwIfAborted();
       // A submitted creation request can be billable. Read its acknowledgement even after a local stop.
-      const receipt = AbortSignal.timeout(30000);
+      const hasMediaUpload = Boolean(
+        motionVideo || driverAudio || referenceVideos.length || referenceAudios.length,
+      );
+      const receipt = AbortSignal.timeout(hasMediaUpload ? 180000 : 30000);
       const submitted = await driver.submitVideo(
         {
           provider,
@@ -1326,6 +1615,8 @@ export class GenerationService {
           prompt: req.prompt!,
           params: p,
           references,
+          ...(referenceVideos.length ? { referenceVideos } : {}),
+          ...(referenceAudios.length ? { referenceAudios } : {}),
           lastFrame,
           motionVideo,
           driverAudio,

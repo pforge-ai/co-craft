@@ -24,10 +24,21 @@ import { AudioWaveformPlayer } from './AudioWaveformPlayer';
 import { CodeComponentThumb } from './CodeComponentThumb';
 import { PresetPreview } from './PresetControls';
 import {
+  BUILT_IN_TRANSITIONS,
+  TRANSITION_CATEGORY_LABELS,
   createPresetClip,
   isLightHex,
   resolveProjectStyle,
+  type TransitionCategory,
 } from '../core/presets';
+import {
+  STICKER_CATALOG,
+  STICKER_CATEGORY_LABELS,
+  TEXT_STYLE_PRESETS,
+  type StickerCategory,
+  type TextStylePreset,
+} from '../core/creativeCatalog';
+import { resolveFontFamilyCss } from '../core/fonts';
 import {
   filterPresets,
   filterProjectComponents,
@@ -139,6 +150,9 @@ export const AssetExplorer = React.memo(function AssetExplorer({
 
   const [libScope, setLibScope] = useState<LibraryScope>('all');
   const [query, setQuery] = useState('');
+  const [audioSubFilter, setAudioSubFilter] = useState<'all' | 'sfx' | 'bgm'>('all');
+  const [transitionCat, setTransitionCat] = useState<'all' | TransitionCategory>('all');
+  const [stickerCat, setStickerCat] = useState<'all' | StickerCategory>('all');
   const [showCreator, setShowCreator] = useState(false);
   const [subjRole, setSubjRole] = useState<'character' | 'product' | 'environment'>('character');
   const [subjName, setSubjName] = useState('');
@@ -285,11 +299,32 @@ export const AssetExplorer = React.memo(function AssetExplorer({
     });
   };
 
-  const insertPresetItem = (prId: string, name: string) => {
+  const insertPresetItem = (prId: string, name: string, overrides: Record<string, unknown> = {}) => {
     const cur = currentPlayhead();
     const startAt = computeNonStackStart(name);
-    const c = createPresetClip(prId, startAt, sequence.fps, {}, project);
+    const c = createPresetClip(prId, startAt, sequence.fps, overrides, project);
+    c.name = name;
+    if (prId === 'adjustment-layer' || prId === 'sticker-overlay') {
+      c.track = 'overlay';
+    }
     void onEdit(`添加「${name}」`, [{ type: 'addClip', sequenceId: sequence.id, clip: c }]).then(() => {
+      onSelectClip(c.id);
+      if (startAt !== cur) onSeek(startAt);
+    });
+  };
+
+  const insertStyledText = (preset: TextStylePreset) => {
+    const cur = currentPlayhead();
+    const startAt = computeNonStackStart(preset.name);
+    const kind = preset.category === 'caption' ? 'caption' : 'title';
+    const c = newClip(kind, startAt);
+    c.name = preset.name;
+    c.props = {
+      ...c.props,
+      ...preset.props,
+      text: kind === 'caption' ? '这是一句电影感字幕示例' : preset.name,
+    };
+    void onEdit(`添加花字「${preset.name}」`, [{ type: 'addClip', sequenceId: sequence.id, clip: c }]).then(() => {
       onSelectClip(c.id);
       if (startAt !== cur) onSeek(startAt);
     });
@@ -371,17 +406,49 @@ export const AssetExplorer = React.memo(function AssetExplorer({
     query,
     (g) => g.assetKind === 'audio' || g.entityKind === 'audio',
   );
-  const officialAudio = studioFiltered.audio;
+  const officialAudio = useMemo(
+    () =>
+      studioFiltered.audio.filter((sm) => {
+        if (audioSubFilter === 'all') return true;
+        return audioSubFilter === 'bgm' ? sm.role === 'bgm' : sm.role !== 'bgm';
+      }),
+    [studioFiltered.audio, audioSubFilter],
+  );
 
   const showPlainTitle = matchCatalogText(query, '默认标题 主标题 基础文本 title 字幕');
   const showPlainCaption = matchCatalogText(query, '对白字幕 屏幕底部字幕条 基础字幕 caption');
+  const styledTextPresets = useMemo(
+    () =>
+      TEXT_STYLE_PRESETS.filter((ts) =>
+        matchCatalogText(query, ts.name, ts.description, ts.category, '花字 字幕 标题 样式'),
+      ),
+    [query],
+  );
   const textPresets = useMemo(
     () => filterPresets(query, { categories: ['titles', 'captions'] }),
     [query],
   );
-  const transitions = useMemo(() => filterTransitions(query), [query]);
+  const transitions = useMemo(
+    () =>
+      filterTransitions(query).filter((tr) =>
+        transitionCat === 'all' ? true : tr.category === transitionCat,
+      ),
+    [query, transitionCat],
+  );
+  const filteredStickers = useMemo(
+    () =>
+      STICKER_CATALOG.filter(
+        (st) =>
+          (stickerCat === 'all' || st.category === stickerCat) &&
+          matchCatalogText(query, st.name, st.description, st.keywords, '贴纸 标注 图形 sticker'),
+      ),
+    [query, stickerCat],
+  );
   const officialCompPresets = useMemo(
-    () => filterPresets(query, { categories: ['graphics', 'stages', 'backgrounds'] }),
+    () =>
+      filterPresets(query, { categories: ['graphics', 'stages', 'backgrounds'] }).filter(
+        (pr) => pr.id !== 'sticker-overlay',
+      ),
     [query],
   );
   const projectComps = useMemo(
@@ -404,12 +471,15 @@ export const AssetExplorer = React.memo(function AssetExplorer({
           (showPersonal ? personalAudio.length : 0) +
           (showOfficial ? officialAudio.length : 0)
         : category === 'text'
-          ? (showPlainTitle ? 1 : 0) + (showPlainCaption ? 1 : 0) + (showOfficial ? textPresets.length : 0)
+          ? (showPlainTitle ? 1 : 0) +
+            (showPlainCaption ? 1 : 0) +
+            styledTextPresets.length +
+            (showOfficial ? textPresets.length : 0)
           : category === 'transition'
             ? transitions.length
             : (showProject ? projectComps.length : 0) +
               (showPersonal ? personalComps.length : 0) +
-              (showOfficial ? officialCompPresets.length : 0);
+              (showOfficial ? officialCompPresets.length + filteredStickers.length : 0);
 
   const isEmptySearch = Boolean(q) && visibleHitCount === 0;
 
@@ -1096,8 +1166,26 @@ export const AssetExplorer = React.memo(function AssetExplorer({
             {showOfficial && (
               <section className="ae-group">
                 <div className="ae-group-title">
-                  <span>官方点缀音效与底乐</span>
+                  <span>官方电影音效与底乐</span>
                   <small>{officialAudio.length}</small>
+                </div>
+                <div className="ae-scope-pills" role="group" aria-label="音效类型筛选" style={{ marginBottom: 6 }}>
+                  {(
+                    [
+                      ['all', `全部 (${studioFiltered.audio.length})`],
+                      ['sfx', '点缀音效 SFX'],
+                      ['bgm', '氛围与底乐'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={audioSubFilter === id ? 'active' : ''}
+                      onClick={() => setAudioSubFilter(id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
                 <div className="ae-audio-list">
                   {officialAudio.map((sm) => (
@@ -1110,7 +1198,10 @@ export const AssetExplorer = React.memo(function AssetExplorer({
                       <div className="ae-audio-row-top">
                         <div className="ae-audio-meta">
                           <b title={sm.name}>{sm.name}</b>
-                          <small>{sm.duration.toFixed(1)}s · 官方内置</small>
+                          <small>
+                            {sm.duration.toFixed(1)}s · {sm.role === 'bgm' ? '氛围/底乐' : '音效'}
+                            {sm.tags?.length ? ` · ${sm.tags.slice(0, 2).join('/')}` : ''}
+                          </small>
                         </div>
                         <button
                           type="button"
@@ -1222,6 +1313,68 @@ export const AssetExplorer = React.memo(function AssetExplorer({
                   ))}
               </div>
             </section>
+            {styledTextPresets.length > 0 && (
+              <section className="ae-group">
+                <div className="ae-group-title">
+                  <span>花字与动态字幕样式</span>
+                  <small>{styledTextPresets.length}</small>
+                </div>
+                <div className="ae-card-grid">
+                  {styledTextPresets.map((ts) => (
+                    <div key={ts.id} className="ae-card">
+                      <div
+                        className="ae-card-thumb ae-text-sample"
+                        style={{ background: ts.previewBg }}
+                        onClick={() => insertStyledText(ts)}
+                      >
+                        <span
+                          style={{
+                            fontFamily: resolveFontFamilyCss(ts.props.fontFamily),
+                            color: ts.props.hollowText ? 'transparent' : String(ts.props.color || '#ffffff'),
+                            fontWeight: Number(ts.props.fontWeight || 700),
+                            fontSize: 13,
+                            padding: ts.props.bgEnabled ? '3px 7px' : '2px 4px',
+                            borderRadius: ts.props.bgEnabled ? Math.min(8, Number(ts.props.bgRadius ?? 6)) : 0,
+                            background: ts.props.bgEnabled ? String(ts.props.background || 'rgba(0,0,0,0.7)') : 'transparent',
+                            border: ts.props.bgBorderColor ? `1px solid ${String(ts.props.bgBorderColor)}` : undefined,
+                            WebkitTextStroke: ts.props.strokeEnabled
+                              ? `1px ${String(ts.props.strokeColor || '#000')}`
+                              : undefined,
+                            textShadow: ts.props.glowEnabled
+                              ? `0 0 8px ${String(ts.props.glowColor || '#38bdf8')}`
+                              : undefined,
+                            lineHeight: 1.2,
+                            maxWidth: '90%',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {ts.name}
+                        </span>
+                        <span className="ae-card-tag official">
+                          {ts.category === 'caption' ? '字幕' : '花字'}
+                        </span>
+                        <button
+                          type="button"
+                          className="ae-card-add"
+                          title={`添加「${ts.name}」`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            insertStyledText(ts);
+                          }}
+                        >
+                          <Plus size={12} />
+                        </button>
+                      </div>
+                      <div className="ae-card-foot">
+                        <b title={ts.description}>{ts.name}</b>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </>
         )}
 
@@ -1229,8 +1382,22 @@ export const AssetExplorer = React.memo(function AssetExplorer({
         {category === 'transition' && (
           <section className="ae-group">
             <div className="ae-group-title">
-              <span>官方转场效果（拖放或点击应用）</span>
+              <span>专业转场库（拖放或点击应用）</span>
               <small>{transitions.length}</small>
+            </div>
+            <div className="ae-scope-pills" role="group" aria-label="转场分类" style={{ marginBottom: 6 }}>
+              {(
+                ['all', 'basic', 'motion', 'shape', 'cinema'] as const
+              ).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className={transitionCat === cat ? 'active' : ''}
+                  onClick={() => setTransitionCat(cat)}
+                >
+                  {cat === 'all' ? `全部 (${BUILT_IN_TRANSITIONS.length})` : TRANSITION_CATEGORY_LABELS[cat]}
+                </button>
+              ))}
             </div>
             <div className="ae-card-grid">
               {transitions.map((tr) => (
@@ -1410,11 +1577,169 @@ export const AssetExplorer = React.memo(function AssetExplorer({
             )}
 
             {showOfficial && (
-              <section className="ae-group">
-                <div className="ae-group-title">
-                  <span>官方舞台、图解与背景组件</span>
-                  <small>{officialCompPresets.length}</small>
-                </div>
+              <>
+                <section className="ae-group">
+                  <div className="ae-group-title">
+                    <span>矢量贴纸与手绘标注</span>
+                    <small>{filteredStickers.length}</small>
+                  </div>
+                  <div className="ae-scope-pills" role="group" aria-label="贴纸分类" style={{ marginBottom: 6 }}>
+                    {(['all', 'annotation', 'hud', 'badge'] as const).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        className={stickerCat === cat ? 'active' : ''}
+                        onClick={() => setStickerCat(cat)}
+                      >
+                        {STICKER_CATEGORY_LABELS[cat]}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="ae-card-grid">
+                    {filteredStickers.map((st) => (
+                      <div key={st.id} className="ae-card">
+                        <div
+                          className="ae-card-thumb ae-text-sample"
+                          style={{
+                            background: 'linear-gradient(135deg, rgba(16,18,24,0.92), rgba(26,30,40,0.96))',
+                            flexDirection: 'column',
+                            gap: 4,
+                          }}
+                          onClick={() => {
+                            const cur = currentPlayhead();
+                            const startAt = computeNonStackStart(st.name);
+                            const c = createPresetClip(
+                              'sticker-overlay',
+                              startAt,
+                              sequence.fps,
+                              {
+                                stickerId: st.id,
+                                color: st.defaultColor,
+                                accent: st.defaultAccent,
+                                text: st.defaultText ?? '',
+                              },
+                              project,
+                            );
+                            c.name = st.name;
+                            c.track = 'overlay';
+                            c.duration = Math.max(15, Math.round(st.defaultDurationSeconds * sequence.fps));
+                            void onEdit(`添加贴纸「${st.name}」`, [
+                              { type: 'addClip', sequenceId: sequence.id, clip: c },
+                            ]).then(() => {
+                              onSelectClip(c.id);
+                              if (startAt !== cur) onSeek(startAt);
+                            });
+                          }}
+                        >
+                          <svg
+                            viewBox="0 0 64 36"
+                            width="58"
+                            height="32"
+                            aria-hidden="true"
+                            style={{ display: 'block', overflow: 'visible' }}
+                          >
+                            {st.id.includes('arrow') ? (
+                              <g stroke={st.defaultAccent} strokeWidth="2.4" fill="none" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M10 26 Q 28 8 50 14" />
+                                <path d="M43 9 L 52 14 L 44 21" />
+                              </g>
+                            ) : st.id.includes('circle') ? (
+                              <ellipse cx="32" cy="18" rx="22" ry="11" fill="none" stroke={st.defaultAccent} strokeWidth="2.4" strokeDasharray="110 8" />
+                            ) : st.id.includes('underline') ? (
+                              <g>
+                                <rect x="14" y="9" width="36" height="5" rx="2.5" fill={st.defaultColor} opacity="0.55" />
+                                <path d="M12 22 Q 26 26 52 21" stroke={st.defaultAccent} strokeWidth="3" fill="none" strokeLinecap="round" />
+                              </g>
+                            ) : st.id.includes('highlight') ? (
+                              <rect x="8" y="11" width="48" height="14" rx="4" fill={st.defaultAccent} opacity="0.72" />
+                            ) : st.id.includes('rec') ? (
+                              <g>
+                                <path d="M8 12 V6 H16 M48 6 H56 V12 M8 24 V30 H16 M48 30 H56 V24" stroke={st.defaultColor} strokeWidth="1.8" fill="none" />
+                                <circle cx="24" cy="18" r="3.5" fill={st.defaultAccent} />
+                                <text x="31" y="21.5" fill={st.defaultColor} fontSize="9" fontWeight="700" fontFamily="monospace">REC</text>
+                              </g>
+                            ) : st.id.includes('timecode') ? (
+                              <g>
+                                <rect x="6" y="10" width="52" height="16" rx="3" fill="rgba(0,0,0,0.55)" stroke={st.defaultAccent} strokeWidth="1.2" />
+                                <text x="32" y="21" textAnchor="middle" fill={st.defaultColor} fontSize="8.5" fontFamily="monospace">00:12:08</text>
+                              </g>
+                            ) : st.id.includes('progress') ? (
+                              <g>
+                                <rect x="6" y="16" width="52" height="4" rx="2" fill="rgba(255,255,255,0.2)" />
+                                <rect x="6" y="16" width="34" height="4" rx="2" fill={st.defaultAccent} />
+                                <circle cx="40" cy="18" r="3.2" fill={st.defaultColor} />
+                              </g>
+                            ) : st.id.includes('wave') ? (
+                              <g fill={st.defaultAccent}>
+                                {[8, 14, 20, 26, 32, 38, 44, 50, 56].map((x, idx) => {
+                                  const h = [8, 16, 22, 12, 26, 18, 10, 20, 11][idx];
+                                  return <rect key={x} x={x - 1.5} y={18 - h / 2} width="3" height={h} rx="1.5" />;
+                                })}
+                              </g>
+                            ) : st.id.includes('spark') || st.id.includes('star') ? (
+                              <path d="M32 4 L35.5 14.5 L46 18 L35.5 21.5 L32 32 L28.5 21.5 L18 18 L28.5 14.5 Z" fill={st.defaultAccent} />
+                            ) : st.id.includes('bubble') ? (
+                              <g>
+                                <rect x="10" y="6" width="44" height="19" rx="7" fill="none" stroke={st.defaultAccent} strokeWidth="2" />
+                                <path d="M22 25 L18 32 L28 25" fill="none" stroke={st.defaultAccent} strokeWidth="2" strokeLinejoin="round" />
+                              </g>
+                            ) : (
+                              <g>
+                                <rect x="11" y="7" width="42" height="22" rx="5" fill={`${st.defaultAccent}22`} stroke={st.defaultAccent} strokeWidth="1.8" />
+                                <text x="32" y="21" textAnchor="middle" fill={st.defaultColor} fontSize="9" fontWeight="600">
+                                  {(st.defaultText || st.name).slice(0, 6)}
+                                </text>
+                              </g>
+                            )}
+                          </svg>
+                          <span className="ae-card-tag official">{STICKER_CATEGORY_LABELS[st.category]}</span>
+                          <button
+                            type="button"
+                            className="ae-card-add"
+                            title={`添加「${st.name}」到叠加轨`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const cur = currentPlayhead();
+                              const startAt = computeNonStackStart(st.name);
+                              const c = createPresetClip(
+                                'sticker-overlay',
+                                startAt,
+                                sequence.fps,
+                                {
+                                  stickerId: st.id,
+                                  color: st.defaultColor,
+                                  accent: st.defaultAccent,
+                                  text: st.defaultText ?? '',
+                                },
+                                project,
+                              );
+                              c.name = st.name;
+                              c.track = 'overlay';
+                              c.duration = Math.max(15, Math.round(st.defaultDurationSeconds * sequence.fps));
+                              void onEdit(`添加贴纸「${st.name}」`, [
+                                { type: 'addClip', sequenceId: sequence.id, clip: c },
+                              ]).then(() => {
+                                onSelectClip(c.id);
+                                if (startAt !== cur) onSeek(startAt);
+                              });
+                            }}
+                          >
+                            <Plus size={12} />
+                          </button>
+                        </div>
+                        <div className="ae-card-foot">
+                          <b title={st.description}>{st.name}</b>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                <section className="ae-group">
+                  <div className="ae-group-title">
+                    <span>官方舞台、调整层与图解组件</span>
+                    <small>{officialCompPresets.length}</small>
+                  </div>
                 <div className="ae-card-grid">
                   {officialCompPresets.map((pr) => (
                     <div
@@ -1447,6 +1772,7 @@ export const AssetExplorer = React.memo(function AssetExplorer({
                   ))}
                 </div>
               </section>
+              </>
             )}
           </>
         )}

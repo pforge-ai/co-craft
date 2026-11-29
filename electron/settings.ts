@@ -14,7 +14,37 @@ import {
   compatibleAdapters,
 } from '../src/core/models';
 import { MCP_MASKED_HEADER_VALUE, normalizeMcpTransport, validateMcpUrl } from '../src/core/mcp';
-import type { Settings, ModelUse, ModelDefinition, ProviderConnection, McpServerConfig } from '../src/core/types';
+import { defaultMediaStorageSettings, isMediaStorageConfigured } from '../src/core/mediaStorage';
+import type {
+  Settings,
+  ModelUse,
+  ModelDefinition,
+  ProviderConnection,
+  McpServerConfig,
+  MediaStorageProviderPreset,
+  MediaStorageSettings,
+} from '../src/core/types';
+
+const MEDIA_STORAGE_PRESET_IDS = new Set<MediaStorageProviderPreset>([
+  'volc-tos',
+  'aliyun-oss',
+  'tencent-cos',
+  'cloudflare-r2',
+  'google-gcs',
+  'custom',
+]);
+
+function normalizeStorageEndpoint(raw: unknown): string {
+  const s = String(raw || '').trim().replace(/\/+$/, '');
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) throw new Error('临时媒体存储 Endpoint 必须以 https:// 或 http:// 开头');
+  const u = new URL(s);
+  const host = u.hostname.toLowerCase();
+  if (host === '169.254.169.254' || host === '100.100.100.200' || u.username || u.password) {
+    throw new Error('临时媒体存储 Endpoint 地址不合法');
+  }
+  return s;
+}
 
 export const defaults: Settings = {
   schemaVersion: 2,
@@ -49,6 +79,7 @@ export const defaults: Settings = {
     },
     monthlyCallCap: 500,
   },
+  mediaStorage: defaultMediaStorageSettings(),
 };
 export class SettingsStore {
   private queue: Promise<unknown> = Promise.resolve();
@@ -154,6 +185,27 @@ export class SettingsStore {
           ? Math.round(rawS1.monthlyCallCap)
           : 500,
     };
+    const defMs = defaultMediaStorageSettings();
+    const rawMs = raw.mediaStorage || {};
+    const msPreset: MediaStorageProviderPreset = MEDIA_STORAGE_PRESET_IDS.has(rawMs.preset)
+      ? rawMs.preset
+      : defMs.preset;
+    value.mediaStorage = {
+      enabled: Boolean(rawMs.enabled),
+      preset: msPreset,
+      endpoint: typeof rawMs.endpoint === 'string' && rawMs.endpoint.trim() ? rawMs.endpoint.trim() : defMs.endpoint,
+      region: typeof rawMs.region === 'string' && rawMs.region.trim() ? rawMs.region.trim() : defMs.region,
+      bucket: typeof rawMs.bucket === 'string' ? rawMs.bucket.trim() : '',
+      accessKeyId: typeof rawMs.accessKeyId === 'string' ? rawMs.accessKeyId.trim() : '',
+      hasSecretAccessKey: Boolean(rawMs.secretAccessKeyEncrypted),
+      pathStyle: Boolean(rawMs.pathStyle),
+      publicBaseUrl: typeof rawMs.publicBaseUrl === 'string' ? rawMs.publicBaseUrl.trim() : '',
+      prefix: typeof rawMs.prefix === 'string' && rawMs.prefix.trim() ? rawMs.prefix.trim() : defMs.prefix,
+      expiresSeconds:
+        typeof rawMs.expiresSeconds === 'number' && Number.isFinite(rawMs.expiresSeconds)
+          ? Math.max(60, Math.min(86400, Math.round(rawMs.expiresSeconds)))
+          : defMs.expiresSeconds,
+    };
     value.mcpServers = Array.isArray(raw.mcpServers)
       ? raw.mcpServers
           .filter((s: any) => typeof s?.url === 'string' && /^https?:\/\//i.test(s.url.trim()))
@@ -193,6 +245,19 @@ export class SettingsStore {
   async system1Secret(): Promise<string | undefined> {
     const raw = await this.raw();
     return raw.system1?.jevApiKeyEncrypted ? this.decrypt(raw.system1.jevApiKeyEncrypted) : undefined;
+  }
+  async mediaStorageWithSecret(
+    allowDisabled = false,
+  ): Promise<{ config: MediaStorageSettings; secretAccessKey: string } | null> {
+    const raw = await this.raw();
+    const projected = this.projectSettings(raw).mediaStorage;
+    if (!projected) return null;
+    if (!allowDisabled && !isMediaStorageConfigured(projected)) return null;
+    const encrypted = raw.mediaStorage?.secretAccessKeyEncrypted;
+    if (!encrypted) return null;
+    const secretAccessKey = await this.decrypt(encrypted);
+    if (!secretAccessKey) return null;
+    return { config: projected, secretAccessKey };
   }
   async mcpServersWithSecrets(): Promise<McpServerConfig[]> {
     const raw = await this.raw();
@@ -386,6 +451,45 @@ export class SettingsStore {
             typeof nextS1.monthlyCallCap === 'number' && Number.isFinite(nextS1.monthlyCallCap)
               ? Math.max(0, Math.round(nextS1.monthlyCallCap))
               : 500,
+        };
+      }
+      if (input.mediaStorage !== undefined) {
+        const defMs = defaultMediaStorageSettings();
+        const prevMs = raw.mediaStorage || {};
+        const nextMs = input.mediaStorage;
+        const cleanEndpoint = nextMs.endpoint?.trim() ? normalizeStorageEndpoint(nextMs.endpoint) : '';
+        const cleanBucket = String(nextMs.bucket || '').trim();
+        const cleanPublicBase = nextMs.publicBaseUrl?.trim()
+          ? normalizeStorageEndpoint(nextMs.publicBaseUrl)
+          : '';
+        const prevEndpoint = typeof prevMs.endpoint === 'string' ? prevMs.endpoint.trim().replace(/\/+$/, '') : '';
+        const prevBucket = typeof prevMs.bucket === 'string' ? prevMs.bucket.trim() : '';
+        const sameTarget = Boolean(
+          cleanEndpoint && cleanBucket && prevEndpoint === cleanEndpoint && prevBucket === cleanBucket,
+        );
+        const secretAccessKeyEncrypted =
+          nextMs.secretAccessKey === undefined
+            ? sameTarget
+              ? prevMs.secretAccessKeyEncrypted
+              : undefined
+            : nextMs.secretAccessKey.trim()
+              ? await encrypt(nextMs.secretAccessKey.trim())
+              : undefined;
+        raw.mediaStorage = {
+          enabled: Boolean(nextMs.enabled),
+          preset: MEDIA_STORAGE_PRESET_IDS.has(nextMs.preset) ? nextMs.preset : defMs.preset,
+          endpoint: cleanEndpoint || defMs.endpoint,
+          region: String(nextMs.region || '').trim() || defMs.region,
+          bucket: cleanBucket,
+          accessKeyId: String(nextMs.accessKeyId || '').trim(),
+          ...(secretAccessKeyEncrypted ? { secretAccessKeyEncrypted } : {}),
+          pathStyle: Boolean(nextMs.pathStyle),
+          publicBaseUrl: cleanPublicBase,
+          prefix: String(nextMs.prefix || '').trim() || defMs.prefix,
+          expiresSeconds:
+            typeof nextMs.expiresSeconds === 'number' && Number.isFinite(nextMs.expiresSeconds)
+              ? Math.max(60, Math.min(86400, Math.round(nextMs.expiresSeconds)))
+              : defMs.expiresSeconds,
         };
       }
       if (input.mcpServers !== undefined) {

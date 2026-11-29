@@ -255,6 +255,7 @@ interface CreateCanvasProps {
   }) => Promise<{ asset?: import('../core/types').Asset; captured?: { pass: string; asset: import('../core/types').Asset }[] } | undefined>;
   onOpenSpatialDirector?: (target: SpatialDirectorTarget) => void;
   onOpenQuickSetup?: () => void;
+  onOpenSettings?: (tab?: string) => void;
 }
 
 export function CreateCanvas({
@@ -302,8 +303,10 @@ export function CreateCanvas({
   onCaptureSpatialReference,
   onOpenSpatialDirector,
   onOpenQuickSetup,
+  onOpenSettings,
 }: CreateCanvasProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
+  const sessionMountedAtRef = useRef<string>(new Date().toISOString());
   const omnibarInputRef = useRef<HTMLTextAreaElement>(null);
   const proximityRafRef = useRef<number>(0);
   const proximityPtRef = useRef<{ x: number; y: number } | null>(null);
@@ -1690,37 +1693,14 @@ export function CreateCanvas({
       placement,
     });
     if (vid) {
-      const hasMotionModel = Boolean(
-        settings?.models?.some(
-          (m) => m.capabilities.includes('video') && modelInputCapabilities(m).supportsMotionVideo,
-        ),
-      );
-      if (hasMotionModel || !onExtractVideoFrame) {
-        await spawnGeneratorNode({
-          use: 'video',
-          action: 'motion-transfer',
-          inputs: [{ nodeKey: `asset:${vid.id}`, slot: 'motion-video' }],
-          prompt: '严格遵循 3D 预演视频中的摄像机运镜轨迹、建筑/主体透视与运动节奏，渲染电影级真实光影与质感',
-          placement: { x: Math.round(placement.x + 306), y: Math.round(placement.y) },
-        });
-      } else {
-        const firstFrame = await onExtractVideoFrame(vid.id, 'first', {
-          x: Math.round(placement.x + 286),
-          y: Math.round(placement.y),
-        });
-        await spawnGeneratorNode({
-          use: 'video',
-          action: 'image-to-video',
-          inputs: firstFrame
-            ? [{ nodeKey: `asset:${firstFrame.id}`, slot: 'first-frame' }]
-            : [{ nodeKey: `asset:${vid.id}`, slot: 'source' }],
-          prompt: '严格遵循 3D 预演运镜轨迹、建筑空间透视与光影层次，生成电影级写实动态镜头',
-          placement: {
-            x: Math.round(placement.x + (firstFrame ? 572 : 306)),
-            y: Math.round(placement.y),
-          },
-        });
-      }
+      await spawnGeneratorNode({
+        use: 'video',
+        action: 'omni-ref-video',
+        inputs: [{ nodeKey: `asset:${vid.id}`, slot: 'ref-video' }],
+        prompt:
+          '严格遵循 @视频1 的镜头运镜轨迹、建筑/物体空间布局与运动节奏，将 3D 白模完全重绘为写实电影画面，自然黄金时刻阳光、真实材质纹理与大气景深。',
+        placement: { x: Math.round(placement.x + 306), y: Math.round(placement.y) },
+      });
     }
   }
 
@@ -2042,14 +2022,36 @@ export function CreateCanvas({
             ? project.assets.find((x) => `asset:${x.id}` === fromKey)
             : undefined;
           if (a?.kind === 'video') {
-            slot = 'motion-video';
-            if (targetGen.action !== 'motion-transfer' && targetGen.action !== 'character-replace') {
-              nextActionPatch = { use: 'video', action: 'motion-transfer', modelId: undefined };
+            const hasOtherRefs = targetGen.inputs.length > 0;
+            const useOmni =
+              targetGen.action === 'omni-ref-video' ||
+              targetGen.action === 'ref-video' ||
+              (hasOtherRefs &&
+                targetGen.action !== 'motion-transfer' &&
+                targetGen.action !== 'character-replace');
+            if (useOmni) {
+              slot = 'ref-video';
+              nextActionPatch = { use: 'video', action: 'omni-ref-video', modelId: undefined };
+            } else {
+              slot = 'motion-video';
+              if (targetGen.action !== 'motion-transfer' && targetGen.action !== 'character-replace') {
+                nextActionPatch = { use: 'video', action: 'motion-transfer', modelId: undefined };
+              }
             }
           } else if (a?.kind === 'audio') {
-            slot = 'driver-audio';
-            if (targetGen.action !== 'lip-sync') {
-              nextActionPatch = { use: 'video', action: 'lip-sync', modelId: undefined };
+            const hasOtherRefs = targetGen.inputs.length > 0;
+            const useOmni =
+              targetGen.action === 'omni-ref-video' ||
+              targetGen.action === 'ref-video' ||
+              (hasOtherRefs && targetGen.action !== 'lip-sync');
+            if (useOmni) {
+              slot = 'ref-audio';
+              nextActionPatch = { use: 'video', action: 'omni-ref-video', modelId: undefined };
+            } else {
+              slot = 'driver-audio';
+              if (targetGen.action !== 'lip-sync') {
+                nextActionPatch = { use: 'video', action: 'lip-sync', modelId: undefined };
+              }
             }
           } else if (targetGen.use === 'video') {
             const isPerf =
@@ -3493,6 +3495,20 @@ export function CreateCanvas({
           const matchingJobs = activeCanvasJobs.filter((j) =>
             j.canvas?.sourceNodeKeys?.includes(nodeKey),
           );
+          const nodeJobs = jobs
+            .filter(
+              (j) =>
+                j.type === 'generate' &&
+                (!j.projectId || j.projectId === project.id) &&
+                j.canvas?.sourceNodeKeys?.includes(nodeKey),
+            )
+            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+          const latestNodeJob = nodeJobs[0];
+          const lastFailedJob =
+            latestNodeJob?.status === 'failed' &&
+            (latestNodeJob.createdAt || '') >= sessionMountedAtRef.current
+              ? latestNodeJob
+              : undefined;
           return (
             <CanvasGeneratorNodeCard
               key={nodeKey}
@@ -3508,6 +3524,7 @@ export function CreateCanvas({
               wireTarget={wireHoverKey === nodeKey}
               dimmed={isNodeDimmed(nodeKey)}
               activeJobs={matchingJobs}
+              lastFailedJob={lastFailedJob}
               inDegree={deg?.inCount || 0}
               outDegree={deg?.outCount || 0}
               onMouseEnter={setHoveredNodeKey}
@@ -3522,6 +3539,8 @@ export function CreateCanvas({
               onJobsStarted={onJobsStarted}
               onExtractVideoFrame={onExtractVideoFrame}
               onOpenGeneration={onOpenGeneration}
+              onOpenSettings={onOpenSettings}
+              onHighlightInputNode={(key) => setHoveredNodeKey(key)}
             />
           );
         })}

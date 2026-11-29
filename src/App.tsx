@@ -5,7 +5,8 @@ import { stopAllAudioPreviews } from './components/AudioWaveformPlayer';
 import { ResourceLibrary } from './components/ResourceLibrary';
 import { GenerationDialog, type GenerationDraft } from './components/GenerationDialog';
 import { BrandMark } from './components/BrandMark';
-import { StageOverlay, type StageDomBox } from './components/StageOverlay';
+import { StageOverlay, type StageDomBox, type StageGuideMode } from './components/StageOverlay';
+import { VuMeter } from './components/VuMeter';
 import { SpatialDirectorStudio, type SpatialDirectorTarget } from './components/SpatialDirectorStudio';
 import { AssetExplorer, type AssetCategory } from './components/AssetExplorer';
 import { CreateCanvas } from './components/CreateCanvas';
@@ -63,6 +64,10 @@ import {
   Undo2,
   Redo2,
   Scissors,
+  Flag,
+  Grid3x3,
+  Snowflake,
+  Repeat,
   Trash2,
   Lock,
   Unlock,
@@ -105,7 +110,22 @@ import type {
   ComposerAttachment,
   ThinkingLevelChoice,
   SkillInfo,
+  FontEntry,
+  TimelineMarker,
 } from './core/types';
+import { BUILT_IN_FONTS, buildFontFacesCss } from './core/fonts';
+import {
+  applyCaptionStyleToTrackOperations,
+  deleteClipsWithAutoRippleOperations,
+  extractClipAttributes,
+  findNextCutOrMarkerFrame,
+  freezeFrameOperations,
+  pasteClipAttributesOperations,
+  removeMarkerOperations,
+  rippleTrimToPlayheadOperations,
+  upsertMarkerOperations,
+  type CopiedClipAttributes,
+} from './core/nle';
 import {
   clone,
   createCompoundVaultItemFromClips,
@@ -172,6 +192,13 @@ export function App() {
   const [timelineTool, setTimelineTool] = useState<'select' | 'razor'>('select');
   const [curveClipId, setCurveClipId] = useState<string | null>(null);
   const [scriptQuery, setScriptQuery] = useState('');
+  const [fonts, setFonts] = useState<FontEntry[]>(BUILT_IN_FONTS);
+  const [autoRipple, setAutoRipple] = useState(false);
+  const [copiedAttributes, setCopiedAttributes] = useState<CopiedClipAttributes | null>(null);
+  const [shuttleRate, setShuttleRate] = useState(1);
+  const [stageZoom, setStageZoom] = useState(1);
+  const [stagePan, setStagePan] = useState({ x: 0, y: 0 });
+  const [guideMode, setGuideMode] = useState<StageGuideMode>('none');
 
   // Domain 2: Workspace Layout & Panel Chrome
   const {
@@ -310,12 +337,23 @@ export function App() {
     [],
   );
 
-  const previewState = useRef<{ project: Project | null; sequenceId: string; mediaOrigin: string }>({
+  const previewState = useRef<{
+    project: Project | null;
+    sequenceId: string;
+    mediaOrigin: string;
+    fonts: FontEntry[];
+  }>({
     project: null,
     sequenceId: '',
     mediaOrigin: '',
+    fonts: BUILT_IN_FONTS,
   });
-  previewState.current = { project: previewProject, sequenceId, mediaOrigin: boot?.previewOrigin || '' };
+  previewState.current = {
+    project: previewProject,
+    sequenceId,
+    mediaOrigin: boot?.previewOrigin || '',
+    fonts,
+  };
 
   const iframe = useRef<HTMLIFrameElement>(null),
     envRef = useRef<ProjectEnvelope | null>(null),
@@ -510,6 +548,11 @@ export function App() {
     setGenerationDraft({ use: 'image' });
     setBriefDraft(next.project.brief);
     void api<BootData['skills']>('skills.list').then((skills) => setBoot((b) => (b ? { ...b, skills } : b)));
+    void api<FontEntry[]>('fonts.list')
+      .then((list) => {
+        if (Array.isArray(list) && list.length) setFonts(list);
+      })
+      .catch(() => {});
   };
 
   const openDialog = (name: Dialog) => {
@@ -556,6 +599,7 @@ export function App() {
     api<BootData>('boot')
       .then((data) => {
         setBoot(data);
+        if (Array.isArray(data.fonts) && data.fonts.length) setFonts(data.fonts);
         setPersonalLibrary(data.globalVault || []);
         accept(data.current);
         setProjects(data.projects);
@@ -585,7 +629,23 @@ export function App() {
       })
       .catch((e) => setFatal(errorText(e)));
     const offProject = window.cocraft.on('project', (e: ProjectEnvelope) => accept(e));
-    const offJobs = window.cocraft.on('jobs', (j: Job[]) => setJobs([...j]));
+    const prevJobStatuses = new Map<string, Job['status']>();
+    const offJobs = window.cocraft.on('jobs', (j: Job[]) => {
+      const now = Date.now();
+      for (const job of j) {
+        const prev = prevJobStatuses.get(job.id);
+        const justCreated = Number.isFinite(Date.parse(job.createdAt || '')) && now - Date.parse(job.createdAt || '') < 12000;
+        if (
+          job.status === 'failed' &&
+          prev !== 'failed' &&
+          (prev === 'queued' || prev === 'running' || (!prev && justCreated))
+        ) {
+          notify(`${job.type === 'export' ? '导出失败' : '生成失败'}：${job.error || job.stage || '请查看后台作业详情'}`);
+        }
+        prevJobStatuses.set(job.id, job.status);
+      }
+      setJobs([...j]);
+    });
     const offSettings = window.cocraft.on('settings', (s: Settings) => setSettings(s));
     const offAgent = window.cocraft.on('agent', (e: AgentEvent) => {
       if (e.type === 'text') setStream((s) => ({ ...s, [e.taskId]: (s[e.taskId] || '') + e.text }));
@@ -669,12 +729,25 @@ export function App() {
   }, [env?.project.revision, env?.project.id, playing]);
 
   useEffect(() => {
+    if (!boot?.previewOrigin) return;
+    const css = buildFontFacesCss(fonts, boot.previewOrigin);
+    let el = document.getElementById('cocraft-ui-fonts') as HTMLStyleElement | null;
+    if (!el) {
+      el = document.createElement('style');
+      el.id = 'cocraft-ui-fonts';
+      document.head.appendChild(el);
+    }
+    el.textContent = css;
+  }, [fonts, boot?.previewOrigin]);
+
+  useEffect(() => {
     if (!previewReady || !previewProject || !boot || !sequenceId) return;
+    const loadableFonts = fonts.filter((f) => Boolean(f.urlPath));
     post('load', {
-      props: { project: previewProject, sequenceId, mediaOrigin: boot.previewOrigin },
+      props: { project: previewProject, sequenceId, mediaOrigin: boot.previewOrigin, fonts: loadableFonts },
       frame: frameRef.current,
     });
-  }, [previewReady, previewProject, sequenceId, boot?.previewOrigin, post]);
+  }, [previewReady, previewProject, sequenceId, boot?.previewOrigin, fonts, post]);
 
   useEffect(() => {
     if (previewReady) post('selection', { selectedClipId: selected });
@@ -1090,16 +1163,205 @@ export function App() {
   const remove = (ripple = false) => {
     if (!sequence) return;
     const targetIds = selectedIds.length > 1 ? selectedIds : clip ? [clip.id] : [];
-    const unlocked = targetIds
-      .map((id) => sequence.clips.find((c) => c.id === id))
-      .filter((c): c is Clip => Boolean(c && !c.locked));
-    if (!unlocked.length) return;
+    const effectiveRipple = ripple || autoRipple;
+    const ops = deleteClipsWithAutoRippleOperations(sequence, targetIds, effectiveRipple);
+    if (!ops.length) return;
     void edit(
-      unlocked.length > 1 ? `删除 ${unlocked.length} 个片段` : ripple ? '波纹删除片段' : '删除片段',
-      unlocked.map((c) => ({ type: 'deleteClip', sequenceId: sequence.id, clipId: c.id, ripple })),
+      targetIds.length > 1
+        ? effectiveRipple
+          ? `波纹删除 ${targetIds.length} 个片段`
+          : `删除 ${targetIds.length} 个片段`
+        : effectiveRipple
+          ? '波纹删除片段'
+          : '删除片段',
+      ops,
     );
     selectClip(null);
   };
+
+  const selectManyClipsCb = useCallback((ids: string[], primaryId: string | null) => {
+    setSelectedIds(ids);
+    setSelected(primaryId);
+    if (primaryId) setRight('inspector');
+  }, []);
+
+  const handleFreezeFrame = useCallback(
+    (targetClip?: Clip) => {
+      const c = targetClip || clip;
+      if (!sequence || !c || c.kind !== 'video' || c.locked) return;
+      try {
+        const res = freezeFrameOperations(sequence, c, frameRef.current, 2);
+        if (!res.operations.length) return;
+        void edit(`定格当前帧「${c.name}」`, res.operations).then(() => {
+          selectClip(res.freezeClipId);
+          notify('已在播放头插入 2 秒定格画面');
+        });
+      } catch (e) {
+        notify(errorText(e), true);
+      }
+    },
+    [sequence, clip, edit, selectClip, notify],
+  );
+
+  const handleCopyAttributes = useCallback(
+    (targetClip?: Clip) => {
+      const c = targetClip || clip;
+      if (!c) return;
+      setCopiedAttributes(extractClipAttributes(c));
+      notify(`已复制「${c.name}」的属性（⌘⇧V 粘贴到目标片段）`);
+    },
+    [clip, notify],
+  );
+
+  const handlePasteAttributes = useCallback(
+    (explicitTargetIds?: string[]) => {
+      if (!sequence || !copiedAttributes) return;
+      const targets =
+        explicitTargetIds && explicitTargetIds.length
+          ? explicitTargetIds
+          : selectedIds.length > 1
+            ? selectedIds
+            : clip
+              ? [clip.id]
+              : [];
+      if (!targets.length) return;
+      const ops = pasteClipAttributesOperations(sequence, targets, copiedAttributes, [
+        'transform',
+        'color',
+        'cropMask',
+        'textStyle',
+        'audio',
+        'transition',
+      ]);
+      if (!ops.length) {
+        notify('没有可粘贴到所选片段的兼容属性', true);
+        return;
+      }
+      void edit(`粘贴属性至 ${ops.length} 个片段`, ops);
+      notify(`已粘贴属性到 ${ops.length} 个片段`);
+    },
+    [sequence, copiedAttributes, selectedIds, clip, edit, notify],
+  );
+
+  const handleApplyCaptionStyleToTrack = useCallback(
+    (sourceClip: Clip) => {
+      if (!sequence) return;
+      const ops = applyCaptionStyleToTrackOperations(sequence, sourceClip);
+      if (!ops.length) {
+        notify('本轨没有其他需要同步样式的字幕片段');
+        return;
+      }
+      void edit(`同步字幕样式到本轨 ${ops.length} 条字幕`, ops);
+      notify(`已将字体与样式同步至本轨 ${ops.length} 条字幕`);
+    },
+    [sequence, edit, notify],
+  );
+
+  const handleAddMarkerAt = useCallback(
+    (targetFrame: number, labelText?: string) => {
+      if (!sequence) return;
+      const f = Math.max(0, Math.round(targetFrame));
+      const count = (sequence.markers?.length || 0) + 1;
+      const ops = upsertMarkerOperations(sequence, {
+        frame: f,
+        label: labelText || `标记 ${count}`,
+        color: '#38bdf8',
+      });
+      void edit(`添加时间线标记 F${f}`, ops);
+      notify(`已在 ${timecode(f, sequence.fps)} 添加标记点`);
+    },
+    [sequence, edit, notify],
+  );
+
+  const handleDeleteMarker = useCallback(
+    (markerId: string) => {
+      if (!sequence) return;
+      const ops = removeMarkerOperations(sequence, markerId);
+      if (ops.length) void edit('删除时间线标记', ops);
+    },
+    [sequence, edit],
+  );
+
+  const handleSetIoPoint = useCallback(
+    (edge: 'in' | 'out' | 'clear') => {
+      if (!sequence) return;
+      if (edge === 'clear') {
+        void edit('清除入出点区间', [
+          { type: 'updateSequence', sequenceId: sequence.id, changes: { inFrame: null, outFrame: null } },
+        ]);
+        post('setLoopRange', { clear: true });
+        notify('已清除入出点区间 (I/O)');
+        return;
+      }
+      const f = Math.max(0, Math.round(frameRef.current));
+      const nextIn = edge === 'in' ? f : sequence.inFrame ?? 0;
+      const nextOut = edge === 'out' ? f : sequence.outFrame ?? Math.max(f, duration - 1);
+      const clampedIn = Math.min(nextIn, nextOut);
+      const clampedOut = Math.max(nextIn, nextOut);
+      void edit(edge === 'in' ? `设入点 I (${timecode(f, sequence.fps)})` : `设出点 O (${timecode(f, sequence.fps)})`, [
+        {
+          type: 'updateSequence',
+          sequenceId: sequence.id,
+          changes: { inFrame: clampedIn, outFrame: clampedOut },
+        },
+      ]);
+      post('setLoopRange', { inFrame: clampedIn, outFrame: clampedOut, loop: true });
+      notify(edge === 'in' ? `已设入点 I · ${timecode(f, sequence.fps)}` : `已设出点 O · ${timecode(f, sequence.fps)}`);
+    },
+    [sequence, duration, edit, post, notify],
+  );
+
+  const handleImportFont = useCallback(async (): Promise<FontEntry | null> => {
+    try {
+      const res = await api<{ font: FontEntry; fonts: FontEntry[] } | null>('fonts.import', { scope: 'project' });
+      if (!res) return null;
+      if (Array.isArray(res.fonts) && res.fonts.length) setFonts(res.fonts);
+      notify(`已导入字体「${res.font.name}」并同步至预览与导出`);
+      return res.font;
+    } catch (e) {
+      notify(errorText(e), true);
+      return null;
+    }
+  }, [notify]);
+
+  const handleImportLut = useCallback(async (): Promise<{ fileName: string; content: string } | null> => {
+    try {
+      return await api<{ fileName: string; content: string } | null>('lut.import');
+    } catch (e) {
+      notify(errorText(e), true);
+      return null;
+    }
+  }, [notify]);
+
+  const handleShuttle = useCallback(
+    (dir: 'reverse' | 'pause' | 'forward') => {
+      if (dir === 'pause') {
+        setShuttleRate(1);
+        post('setPlaybackRate', { playbackRate: 0, autoPlay: false });
+        pause();
+        return;
+      }
+      const nextRate =
+        dir === 'forward'
+          ? !playRef.current || shuttleRate < 0
+            ? 1
+            : shuttleRate < 2
+              ? 2
+              : 4
+          : !playRef.current || shuttleRate > 0
+            ? -1
+            : shuttleRate > -2
+              ? -2
+              : -4;
+      setShuttleRate(nextRate);
+      stopAllAudioPreviews();
+      setPinMode(false);
+      post('setPlaybackRate', { playbackRate: nextRate, autoPlay: true });
+      playRef.current = true;
+      setPlaying(true);
+    },
+    [shuttleRate, pause, post],
+  );
 
   const reference = () => {
     if (clip) {
@@ -1424,6 +1686,7 @@ export function App() {
     shiftKey: boolean;
     metaKey: boolean;
     ctrlKey: boolean;
+    altKey?: boolean;
     preventDefault?: () => void;
   }) => void>(() => {});
 
@@ -1524,16 +1787,97 @@ export function App() {
       split();
       return;
     }
+    if (mod && e.shiftKey && lower === 'c' && appMode === 'edit' && clip) {
+      e.preventDefault?.();
+      handleCopyAttributes(clip);
+      return;
+    }
+    if (mod && e.shiftKey && lower === 'v' && appMode === 'edit' && copiedAttributes) {
+      e.preventDefault?.();
+      handlePasteAttributes();
+      return;
+    }
     if ((e.key === 'Backspace' || e.key === 'Delete') && appMode === 'edit') {
       e.preventDefault?.();
       remove(e.shiftKey);
       return;
     }
-    if (!mod && lower === 'l' && clip && sequence) {
+    if (mod && lower === 'l' && clip && sequence) {
       e.preventDefault?.();
       void edit(clip.locked ? '解锁片段' : '锁定片段', [
         { type: 'updateClip', sequenceId: sequence.id, clipId: clip.id, changes: { locked: !clip.locked } },
       ]);
+      return;
+    }
+    if (!mod && !e.altKey && appMode === 'edit') {
+      if (lower === 'j') {
+        e.preventDefault?.();
+        handleShuttle('reverse');
+        return;
+      }
+      if (lower === 'k') {
+        e.preventDefault?.();
+        handleShuttle('pause');
+        return;
+      }
+      if (lower === 'l') {
+        e.preventDefault?.();
+        handleShuttle('forward');
+        return;
+      }
+      if (lower === 'i') {
+        e.preventDefault?.();
+        handleSetIoPoint('in');
+        return;
+      }
+      if (lower === 'o') {
+        e.preventDefault?.();
+        handleSetIoPoint('out');
+        return;
+      }
+      if (lower === 'm') {
+        e.preventDefault?.();
+        handleAddMarkerAt(frameRef.current);
+        return;
+      }
+      if (lower === 'f' && clip && clip.kind === 'video') {
+        e.preventDefault?.();
+        handleFreezeFrame(clip);
+        return;
+      }
+      if ((lower === 'q' || lower === 'w') && clip && sequence && !clip.locked) {
+        e.preventDefault?.();
+        const dir = lower === 'q' ? 'start' : 'end';
+        const ops = rippleTrimToPlayheadOperations(sequence, clip, frameRef.current, dir);
+        if (ops.length) {
+          void edit(dir === 'start' ? '左裁并波纹收拢 (Q)' : '右裁并波纹收拢 (W)', ops);
+        }
+        return;
+      }
+      if (e.key === 'ArrowUp' && sequence) {
+        e.preventDefault?.();
+        seek(findNextCutOrMarkerFrame(sequence, frameRef.current, 'prev'));
+        return;
+      }
+      if (e.key === 'ArrowDown' && sequence) {
+        e.preventDefault?.();
+        seek(findNextCutOrMarkerFrame(sequence, frameRef.current, 'next'));
+        return;
+      }
+      if (e.key === 'Home') {
+        e.preventDefault?.();
+        seek(0);
+        return;
+      }
+      if (e.key === 'End') {
+        e.preventDefault?.();
+        seek(Math.max(0, duration - 1));
+        return;
+      }
+    }
+    if (e.altKey && lower === 'x' && appMode === 'edit') {
+      e.preventDefault?.();
+      handleSetIoPoint('clear');
       return;
     }
     if (!mod && lower === 'v' && appMode === 'edit' && view === 'timeline') {
@@ -1584,6 +1928,7 @@ export function App() {
                 ? current.sequenceId
                 : p.sequences[0].id,
               mediaOrigin: current.mediaOrigin,
+              fonts: current.fonts.filter((f) => Boolean(f.urlPath)),
             },
             frame: frameRef.current,
           };
@@ -1609,7 +1954,11 @@ export function App() {
       if (d.event === 'pause' || d.event === 'ended') {
         setPlaying(false);
         playRef.current = false;
+        setShuttleRate(1);
         setFrame(frameRef.current);
+      }
+      if (d.event === 'rate' && typeof d.playbackRate === 'number') {
+        setShuttleRate(d.playbackRate);
       }
       if (d.event === 'hotkey') {
         handleShortcutRef.current(d);
@@ -2243,6 +2592,7 @@ export function App() {
                   void send(instruction, scopeClip);
                 }}
                 onOpenGeneration={(opts) => openStudio(opts)}
+                onOpenSettings={(tab) => openSettings(tab)}
                 jobs={jobs}
                 settings={settings}
                 onCancelJob={(jobId) => void api('jobs.cancel', { id: jobId })}
@@ -2468,7 +2818,17 @@ export function App() {
                 if (e.target === e.currentTarget) selectClip(null);
               }}
             >
-              <div className="preview-canvas">
+              <div
+                className="preview-canvas"
+                style={
+                  stageZoom !== 1 || stagePan.x !== 0 || stagePan.y !== 0
+                    ? {
+                        transform: `translate(${stagePan.x}px, ${stagePan.y}px) scale(${stageZoom})`,
+                        transformOrigin: 'center center',
+                      }
+                    : undefined
+                }
+              >
                 <iframe
                   ref={iframe}
                   src={boot.previewOrigin + '/ui/preview.html'}
@@ -2487,6 +2847,11 @@ export function App() {
                   pinMode={pinMode}
                   activePin={stagePin}
                   domBoxes={stageBoxes}
+                  stageZoom={stageZoom}
+                  stagePan={stagePan}
+                  onStageZoomChange={setStageZoom}
+                  onStagePanChange={setStagePan}
+                  guideMode={guideMode}
                   onLiveTransform={handleLiveTransformCb}
                   onSelect={selectClip}
                   onEdit={editVoidCb}
@@ -2721,6 +3086,52 @@ export function App() {
                 </IconButton>
               </div>
               <div className="playback-meta">
+                {shuttleRate !== 1 && playing && (
+                  <span className="zoom-reset-btn" title="当前 J/K/L 穿梭播控倍速">
+                    {shuttleRate}x
+                  </span>
+                )}
+                {stageZoom !== 1 && (
+                  <button
+                    type="button"
+                    className="zoom-reset-btn"
+                    title="重置舞台缩放与平移 (100%)"
+                    onClick={() => {
+                      setStageZoom(1);
+                      setStagePan({ x: 0, y: 0 });
+                    }}
+                  >
+                    {Math.round(stageZoom * 100)}%
+                  </button>
+                )}
+                <IconButton
+                  label={
+                    guideMode === 'none'
+                      ? '安全框与三分线：关闭（点击切换）'
+                      : guideMode === 'thirds'
+                        ? '构图三分线（点击切换安全框）'
+                        : guideMode === 'safe'
+                          ? '动作/标题安全框（点击切换全部）'
+                          : '全部参考网格（点击关闭）'
+                  }
+                  active={guideMode !== 'none'}
+                  onClick={() =>
+                    setGuideMode((g) =>
+                      g === 'none' ? 'thirds' : g === 'thirds' ? 'safe' : g === 'safe' ? 'all' : 'none',
+                    )
+                  }
+                >
+                  <Grid3x3 size={13} />
+                </IconButton>
+                <VuMeter
+                  project={project}
+                  sequence={sequence}
+                  playheadClock={playheadClockRef.current ?? undefined}
+                  frame={frame}
+                  playing={playing}
+                  muted={muted}
+                  compact
+                />
                 <IconButton
                   label={muted ? '开启声音' : '静音'}
                   active={muted}
@@ -2848,6 +3259,26 @@ export function App() {
                   >
                     <Diamond size={13} />
                   </IconButton>
+                  <IconButton
+                    label="定格当前帧 F"
+                    disabled={!clip || clip.kind !== 'video' || clip.locked}
+                    onClick={() => handleFreezeFrame(clip)}
+                  >
+                    <Snowflake size={13} />
+                  </IconButton>
+                  <IconButton
+                    label="添加标记点 M"
+                    onClick={() => handleAddMarkerAt(frameRef.current)}
+                  >
+                    <Flag size={12} />
+                  </IconButton>
+                  <IconButton
+                    label={autoRipple ? '自动波纹：开（删除时自动收拢空隙）' : '自动波纹：关'}
+                    active={autoRipple}
+                    onClick={() => setAutoRipple((v) => !v)}
+                  >
+                    <Repeat size={12} />
+                  </IconButton>
                   <span className="toolbar-divider" />
                   <IconButton label="吸附" active={snap} onClick={() => setSnap((v) => !v)}>
                     <Magnet size={13} />
@@ -2886,6 +3317,7 @@ export function App() {
                   selected={selected}
                   selectedIds={selectedIds}
                   onSelect={selectClip}
+                  onSelectMany={selectManyClipsCb}
                   onSeek={seek}
                   onEndScrub={endScrub}
                   onEdit={editVoidCb}
@@ -2897,6 +3329,14 @@ export function App() {
                   toolMode={timelineTool}
                   curveClipId={curveClipId}
                   onToggleCurveClip={setCurveClipId}
+                  autoRipple={autoRipple}
+                  onRequestFreezeFrame={handleFreezeFrame}
+                  onCopyAttributes={handleCopyAttributes}
+                  onPasteAttributes={handlePasteAttributes}
+                  hasCopiedAttributes={Boolean(copiedAttributes)}
+                  onSaveAsAsset={saveSelectedClipsAsAssetCb}
+                  onAddMarkerAt={(f) => handleAddMarkerAt(f)}
+                  onDeleteMarker={handleDeleteMarker}
                 />
               )}
               {view === 'transcript' && (
@@ -3024,6 +3464,14 @@ export function App() {
               project={project}
               previewOrigin={boot.previewOrigin}
               playheadClock={playheadClockRef.current ?? undefined}
+              fonts={fonts}
+              onImportFont={handleImportFont}
+              onImportLut={handleImportLut}
+              onFreezeFrame={handleFreezeFrame}
+              onApplyCaptionStyleToTrack={handleApplyCaptionStyleToTrack}
+              onCopyAttributes={handleCopyAttributes}
+              onPasteAttributes={() => handlePasteAttributes()}
+              hasCopiedAttributes={Boolean(copiedAttributes)}
               onSeek={seek}
               onSelectClip={selectClip}
               onEdit={editVoidCb}
@@ -3307,12 +3755,21 @@ export function App() {
             if (issue.frame !== undefined) seek(issue.frame);
             if (issue.clipId) selectClip(issue.clipId);
           }}
-          onExport={async (scale, choose) => {
-            const job = await api<Job | null>('export.start', { sequenceId, scale, choose });
+          onExport={async (scale, choose, frameRange) => {
+            const job = await api<Job | null>('export.start', {
+              sequenceId,
+              scale,
+              choose,
+              ...(frameRange ? { frameRange } : {}),
+            });
             if (job) {
               setJobs((j) => [job, ...j.filter((x) => x.id !== job.id)]);
               setJobsOpen(true);
-              notify('开始导出 v' + project.revision + '，你可以继续编辑。');
+              notify(
+                frameRange
+                  ? `开始导出 I/O 区间 (${frameRange[0]}–${frameRange[1]}f)，你可以继续编辑。`
+                  : '开始导出 v' + project.revision + '，你可以继续编辑。',
+              );
             }
           }}
         />

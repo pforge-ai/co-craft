@@ -36,6 +36,11 @@ import {
   type CuratedModelOption,
 } from '../core/models';
 import { normalizeMcpTransport, parseMcpServersJson, serializeMcpServersToJson } from '../core/mcp';
+import {
+  MEDIA_STORAGE_PRESETS,
+  defaultMediaStorageSettings,
+  isMediaStorageConfigured,
+} from '../core/mediaStorage';
 import { uid } from '../core/project';
 import { friendlySkillTitle } from '../core/taxonomy';
 import type {
@@ -46,6 +51,7 @@ import type {
   SkillInfo,
   System1Settings,
   System1UsageStats,
+  MediaStorageSettings,
   McpServerConfig,
   McpServerStatus,
   McpRemoteToolInfo,
@@ -72,7 +78,7 @@ const sections = [
   ['models', '模型', Boxes],
   ['defaults', '用途默认值', Workflow],
   ['system1', '智能辅助', Zap],
-  ['assets', '素材服务', Plug],
+  ['assets', '素材与存储', Plug],
   ['mcp', 'MCP 连接', Cable],
   ['skills', 'Skills 与工具', Code2],
 ] as const;
@@ -143,6 +149,34 @@ export function SettingsDialog({
   const [mcpTestingAll, setMcpTestingAll] = useState(false);
   const [s1Usage, setS1Usage] = useState<System1UsageStats | null>(null);
   const [s1Testing, setS1Testing] = useState(false);
+  const [msTesting, setMsTesting] = useState(false);
+  const [msTestStatus, setMsTestStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const mediaStorageDraft: MediaStorageSettings = draft.mediaStorage || defaultMediaStorageSettings();
+  const updateMediaStorage = (patch: Partial<MediaStorageSettings>) => {
+    setMsTestStatus(null);
+    field('mediaStorage', { ...mediaStorageDraft, ...patch });
+  };
+  const testTempMediaStorage = async () => {
+    setMsTesting(true);
+    setMsTestStatus(null);
+    setError('');
+    setInfo('');
+    try {
+      const res = await window.cocraft.call<{
+        ok: boolean;
+        latencyMs: number;
+        message: string;
+        sampleUrlHost?: string;
+      }>('mediaStorage.test', { config: mediaStorageDraft });
+      setMsTestStatus({ ok: true, text: res.message });
+    } catch (e) {
+      const msg = String(e).replace(/^Error:.*?Error: /, '');
+      setMsTestStatus({ ok: false, text: msg });
+    } finally {
+      setMsTesting(false);
+    }
+  };
 
   const mcpServers: McpServerConfig[] = draft.mcpServers || [];
   const syncMcpDraftAndJson = (nextList: McpServerConfig[]) => {
@@ -541,6 +575,30 @@ export function SettingsDialog({
         return p;
       });
       if (!next.pexelsKey) delete next.pexelsKey;
+      if (next.mediaStorage) {
+        if (!next.mediaStorage.secretAccessKey?.trim()) {
+          delete next.mediaStorage.secretAccessKey;
+        }
+        if (next.mediaStorage.enabled) {
+          const ep = next.mediaStorage.endpoint?.trim() || '';
+          if (!ep || !/^https?:\/\//i.test(ep) || ep.includes('<')) {
+            throw new Error('已启用临时媒体存储：请填写有效的对象存储 Endpoint');
+          }
+          if (!next.mediaStorage.bucket?.trim()) {
+            throw new Error('已启用临时媒体存储：请填写 Bucket 名称');
+          }
+          if (!next.mediaStorage.accessKeyId?.trim()) {
+            throw new Error('已启用临时媒体存储：请填写 Access Key ID');
+          }
+          const sameSavedTarget =
+            settings.mediaStorage?.hasSecretAccessKey &&
+            settings.mediaStorage.endpoint?.trim().replace(/\/+$/, '') === ep.replace(/\/+$/, '') &&
+            settings.mediaStorage.bucket?.trim() === next.mediaStorage.bucket.trim();
+          if (!next.mediaStorage.secretAccessKey && !sameSavedTarget) {
+            throw new Error('已启用临时媒体存储：请填写 Secret Access Key');
+          }
+        }
+      }
       for (const p of next.providers)
         if (!p.name.trim() || (p.protocol !== 'system' && !p.baseUrl.trim()))
           throw new Error('请补全提供商名称和接口地址');
@@ -604,7 +662,7 @@ export function SettingsDialog({
                     models: '登记模型与能力，选择对应接口。模型可以承担多个用途。',
                     defaults: '为不同工作选择合适的模型，项目可以覆盖全局设置。',
                     system1: '默认完全关闭、零静默扣费；按需开启本地免费或超快模型辅助构图与质检。',
-                    assets: '连接素材来源，导入时保留来源与许可。',
+                    assets: '配置可选的私有 S3 临时存储（解锁 Seedance 本地参考视频直链）与外部素材源。',
                     mcp: '直接粘贴标准 MCP JSON 配置连接运行中的外部 MCP 服务（基于官方 MCP SDK，支持 Streamable HTTP 与 SSE）。',
                     skills: 'Agent 通过 Skills、编码和工具扩展创作能力。',
                   } as Record<string, string>
@@ -1772,34 +1830,326 @@ export function SettingsDialog({
             </>
           )}
           {tab === 'assets' && (
-            <div className="settings-section">
-              <div className="setting-row">
-                <div>
-                  <b>Pexels</b>
-                  <p>搜索与导入视频，保留作者和来源链接。</p>
+            <>
+              <div className="settings-section">
+                <div className="setting-row">
+                  <div>
+                    <b>临时媒体存储（S3 兼容 · 可选）</b>
+                    <p>
+                      用于火山方舟 Seedance 2.5 等要求 HTTPS 直链的参考视频模型。本地素材直传至你自己的私有桶并生成 15 分钟限时签名链接；不配置不影响 MiniMax H3 / 通义万相 3.0 与生图/首尾帧。
+                    </p>
+                  </div>
+                  <span
+                    className={`status-badge ${isMediaStorageConfigured(settings.mediaStorage) ? 'good' : ''}`}
+                  >
+                    {isMediaStorageConfigured(settings.mediaStorage)
+                      ? '已启用'
+                      : mediaStorageDraft.hasSecretAccessKey
+                        ? '已存密钥 · 未启用'
+                        : '未配置'}
+                  </span>
                 </div>
-                <span className={`status-badge ${settings.hasPexelsKey ? 'good' : ''}`}>
-                  {settings.hasPexelsKey ? '已保存连接' : '未连接'}
-                </span>
+
+                <label className="setting-row toggle-row" style={{ cursor: 'pointer', marginTop: 4 }}>
+                  <div>
+                    <b>启用临时媒体存储</b>
+                    <p>开启后，需要 Web URL 的模型会自动上传参考视频并传递短期签名直链。</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    aria-label="启用临时媒体存储"
+                    checked={Boolean(mediaStorageDraft.enabled)}
+                    onChange={(e) => updateMediaStorage({ enabled: e.target.checked })}
+                  />
+                </label>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                  {MEDIA_STORAGE_PRESETS.map((preset) => {
+                    const active = mediaStorageDraft.preset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`button subtle tiny ${active ? 'active' : ''}`}
+                        style={
+                          active
+                            ? {
+                                borderColor: 'var(--accent)',
+                                color: 'var(--accent)',
+                                background: 'color-mix(in srgb, var(--accent) 12%, transparent)',
+                              }
+                            : undefined
+                        }
+                        onClick={() =>
+                          updateMediaStorage({
+                            preset: preset.id,
+                            endpoint: preset.endpoint || mediaStorageDraft.endpoint,
+                            region: preset.region,
+                            pathStyle: preset.pathStyle,
+                          })
+                        }
+                      >
+                        {preset.name}
+                        {preset.badge ? ` · ${preset.badge}` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {(() => {
+                  const activePreset = MEDIA_STORAGE_PRESETS.find((p) => p.id === mediaStorageDraft.preset);
+                  if (!activePreset) return null;
+                  return (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: 'var(--muted)',
+                        lineHeight: 1.5,
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: 'var(--surface-2, rgba(255,255,255,0.03))',
+                        border: '1px solid var(--border)',
+                        marginTop: 6,
+                      }}
+                    >
+                      <span>{activePreset.hint}</span>
+                      {activePreset.docUrl && (
+                        <>
+                          {' '}
+                          <button
+                            type="button"
+                            className="text-button"
+                            style={{ display: 'inline', padding: 0, fontSize: 12 }}
+                            onClick={() => window.cocraft.call('link.open', { url: activePreset.docUrl })}
+                          >
+                            打开控制台 ↗
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 160px',
+                    gap: 10,
+                    marginTop: 8,
+                  }}
+                >
+                  <label className="field">
+                    <span>Endpoint（S3 兼容接入点）</span>
+                    <input
+                      aria-label="对象存储 Endpoint"
+                      type="text"
+                      placeholder="https://tos-s3-cn-beijing.volces.com"
+                      value={mediaStorageDraft.endpoint || ''}
+                      onChange={(e) => updateMediaStorage({ endpoint: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Region 地域</span>
+                    <input
+                      aria-label="对象存储 Region"
+                      type="text"
+                      placeholder="cn-beijing"
+                      value={mediaStorageDraft.region || ''}
+                      onChange={(e) => updateMediaStorage({ region: e.target.value })}
+                    />
+                  </label>
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 160px',
+                    gap: 10,
+                  }}
+                >
+                  <label className="field">
+                    <span>Bucket 存储桶名称</span>
+                    <input
+                      aria-label="对象存储 Bucket"
+                      type="text"
+                      placeholder="例如 cocraft-temp-media（私有读写即可）"
+                      value={mediaStorageDraft.bucket || ''}
+                      onChange={(e) => updateMediaStorage({ bucket: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>临时目录前缀</span>
+                    <input
+                      aria-label="临时目录前缀"
+                      type="text"
+                      placeholder="cocraft-tmp"
+                      value={mediaStorageDraft.prefix || ''}
+                      onChange={(e) => updateMediaStorage({ prefix: e.target.value })}
+                    />
+                  </label>
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: 10,
+                  }}
+                >
+                  <label className="field">
+                    <span>Access Key ID</span>
+                    <input
+                      aria-label="对象存储 Access Key ID"
+                      type="text"
+                      autoComplete="off"
+                      placeholder="输入 Access Key ID / HMAC 密钥 ID"
+                      value={mediaStorageDraft.accessKeyId || ''}
+                      onChange={(e) => updateMediaStorage({ accessKeyId: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Secret Access Key</span>
+                    <input
+                      aria-label="对象存储 Secret Access Key"
+                      type="password"
+                      autoComplete="off"
+                      placeholder={
+                        mediaStorageDraft.hasSecretAccessKey
+                          ? '已加密保存 · 留空保留'
+                          : '输入 Secret Access Key'
+                      }
+                      value={mediaStorageDraft.secretAccessKey || ''}
+                      onChange={(e) => updateMediaStorage({ secretAccessKey: e.target.value })}
+                    />
+                  </label>
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 140px',
+                    gap: 10,
+                    alignItems: 'end',
+                  }}
+                >
+                  <label className="field">
+                    <span>自定义公网访问域名（可选，留空自动生成私有签名直链）</span>
+                    <input
+                      aria-label="自定义公网域名"
+                      type="text"
+                      placeholder="留空推荐：使用 15 分钟 AWS SigV4 私有签名直链"
+                      value={mediaStorageDraft.publicBaseUrl || ''}
+                      onChange={(e) => updateMediaStorage({ publicBaseUrl: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>签名有效期（秒）</span>
+                    <input
+                      aria-label="签名有效期秒数"
+                      type="number"
+                      min={60}
+                      max={86400}
+                      value={mediaStorageDraft.expiresSeconds ?? 900}
+                      onChange={(e) =>
+                        updateMediaStorage({
+                          expiresSeconds: Math.max(60, Math.min(86400, Number(e.target.value) || 900)),
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    marginTop: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontSize: 12,
+                      color: 'var(--muted)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label="Path-Style 路径模式"
+                      checked={Boolean(mediaStorageDraft.pathStyle)}
+                      onChange={(e) => updateMediaStorage({ pathStyle: e.target.checked })}
+                    />
+                    使用 Path-Style 路径模式（R2 / GCS / MinIO 建议开启，TOS / OSS 保持关闭）
+                  </label>
+
+                  <button
+                    type="button"
+                    className="button subtle"
+                    disabled={msTesting}
+                    onClick={() => void testTempMediaStorage()}
+                  >
+                    {msTesting ? <Spinner /> : <RefreshCw size={13} />} 测试上传与签名直链
+                  </button>
+                </div>
+
+                {msTestStatus && (
+                  <div
+                    role="status"
+                    style={{
+                      marginTop: 8,
+                      padding: '7px 10px',
+                      borderRadius: 7,
+                      fontSize: 12,
+                      lineHeight: 1.45,
+                      border: msTestStatus.ok
+                        ? '1px solid rgba(52, 211, 153, 0.36)'
+                        : '1px solid rgba(248, 113, 113, 0.42)',
+                      background: msTestStatus.ok
+                        ? 'rgba(16, 185, 129, 0.10)'
+                        : 'rgba(239, 68, 68, 0.10)',
+                      color: msTestStatus.ok ? '#6ee7b7' : '#fca5a5',
+                    }}
+                  >
+                    {msTestStatus.text}
+                  </div>
+                )}
               </div>
-              <label className="field">
-                <span>API Key</span>
-                <input
-                  aria-label="Pexels API Key"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={settings.hasPexelsKey ? '已安全保存 · 留空保留' : '输入 Pexels API Key'}
-                  value={draft.pexelsKey || ''}
-                  onChange={(e) => field('pexelsKey', e.target.value)}
-                />
-              </label>
-              <button
-                className="text-button"
-                onClick={() => window.cocraft.call('link.open', { url: 'https://www.pexels.com/api/' })}
-              >
-                获取 Pexels API Key ↗
-              </button>
-            </div>
+
+              <div className="settings-section">
+                <div className="setting-row">
+                  <div>
+                    <b>Pexels</b>
+                    <p>搜索与导入视频，保留作者和来源链接。</p>
+                  </div>
+                  <span className={`status-badge ${settings.hasPexelsKey ? 'good' : ''}`}>
+                    {settings.hasPexelsKey ? '已保存连接' : '未连接'}
+                  </span>
+                </div>
+                <label className="field">
+                  <span>API Key</span>
+                  <input
+                    aria-label="Pexels API Key"
+                    type="password"
+                    autoComplete="off"
+                    placeholder={settings.hasPexelsKey ? '已安全保存 · 留空保留' : '输入 Pexels API Key'}
+                    value={draft.pexelsKey || ''}
+                    onChange={(e) => field('pexelsKey', e.target.value)}
+                  />
+                </label>
+                <button
+                  className="text-button"
+                  onClick={() => window.cocraft.call('link.open', { url: 'https://www.pexels.com/api/' })}
+                >
+                  获取 Pexels API Key ↗
+                </button>
+              </div>
+            </>
           )}
           {tab === 'mcp' && (
             <>

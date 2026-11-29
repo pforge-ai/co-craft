@@ -13,6 +13,16 @@ export interface EncodedMediaFile {
   fileName: string;
   mime: string;
   kind: 'video' | 'audio';
+  duration?: number;
+  byteSize?: number;
+  dataUri?: string;
+}
+
+export interface PreparedInlineMedia {
+  buffer: Buffer;
+  mime: string;
+  dataUri: string;
+  fileName: string;
 }
 
 export interface ProviderRequestOptions {
@@ -34,6 +44,9 @@ export interface ProviderHttp {
   ): Promise<any>;
   downloadToFile(url: string, destFile: string, signal: AbortSignal, providerBaseUrl?: string): Promise<void>;
   assertSafeUrl(url: URL, providerBaseUrl?: string): Promise<void>;
+  prepareInlineMedia(file: EncodedMediaFile, maxRawBytes: number, signal: AbortSignal): Promise<PreparedInlineMedia>;
+  /** Upload local video/audio to user-configured S3-compatible temp storage and return a short-lived HTTPS URL, or null if not configured. */
+  uploadTempMediaUrl?: (file: EncodedMediaFile, signal: AbortSignal) => Promise<string | null>;
   onRemoteCreated(remote: {
     id: string;
     status: string;
@@ -68,6 +81,8 @@ export interface VideoDriverRequest {
   prompt: string;
   params: Record<string, unknown>;
   references: EncodedReferenceImage[];
+  referenceVideos?: EncodedMediaFile[];
+  referenceAudios?: EncodedMediaFile[];
   lastFrame?: EncodedReferenceImage;
   motionVideo?: EncodedMediaFile;
   driverAudio?: EncodedMediaFile;

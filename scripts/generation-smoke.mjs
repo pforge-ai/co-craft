@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
@@ -68,7 +68,9 @@ let unlocked = false,
   staged,
   speechAsset,
   initialRevision,
-  googleAgentCalls = 0;
+  googleAgentCalls = 0,
+  minimaxUploads = 0,
+  dashOssUploads = 0;
 const authlessHeaders = ['authorization', 'x-api-key', 'x-goog-api-key'];
 const servers = [];
 let desktop, page;
@@ -266,15 +268,76 @@ async function until(read, check, description, timeout = 40000) {
   } while (Date.now() - start < timeout);
   throw new Error('Timeout: ' + description);
 }
-const cdn = await serve((req, res) => {
+const cdn = await serve(async (req, res) => {
   if (req.url === '/redirected') {
     redirectVisits++;
     return json(res, { data: [] });
   }
   for (const key of authlessHeaders)
     assert.equal(req.headers[key], undefined, 'credential sent to media download');
+  if (req.url === '/oss-upload' && req.method === 'POST') {
+    const form = await body(req);
+    assert.equal(form.get('OSSAccessKeyId'), 'fixture-oss-ak');
+    assert.match(String(form.get('key')), /^dashscope-tmp\/ref-(video|audio)-/);
+    assert.ok(form.get('file')?.size > 0, 'OSS upload file non-empty');
+    dashOssUploads++;
+    res.writeHead(200);
+    res.end('ok');
+    return;
+  }
   assetsDownloaded++;
   res.end(req.url === '/video.mp4' ? video : png);
+});
+const s3Objects = new Map();
+let s3PutCount = 0;
+let s3GetCount = 0;
+let s3DeleteCount = 0;
+const s3Mock = await serve(async (req, res) => {
+  const u = new URL(req.url, 'http://localhost');
+  const key = u.pathname;
+  if (req.method === 'PUT') {
+    const auth = String(req.headers.authorization || '');
+    assert.match(
+      auth,
+      /^AWS4-HMAC-SHA256 Credential=ak-fixture\/\d{8}\/cn-beijing\/s3\/aws4_request, SignedHeaders=.*Signature=[0-9a-f]{64}$/,
+      'S3 PUT requires valid AWS SigV4 Authorization header',
+    );
+    const bytes = [];
+    for await (const c of req) bytes.push(c);
+    const buf = Buffer.concat(bytes);
+    const hash = createHash('sha256').update(buf).digest('hex');
+    assert.equal(req.headers['x-amz-content-sha256'], hash, 'S3 PUT payload SHA-256 must match');
+    assert.ok(buf.length > 0, 'S3 PUT payload non-empty');
+    s3Objects.set(key, buf);
+    s3PutCount++;
+    res.writeHead(200);
+    res.end();
+    return;
+  }
+  if (req.method === 'GET') {
+    assert.equal(u.searchParams.get('X-Amz-Algorithm'), 'AWS4-HMAC-SHA256');
+    assert.match(String(u.searchParams.get('X-Amz-Signature') || ''), /^[0-9a-f]{64}$/);
+    const buf = s3Objects.get(key);
+    if (!buf) {
+      res.writeHead(404);
+      res.end('NoSuchKey');
+      return;
+    }
+    s3GetCount++;
+    res.writeHead(200, { 'content-type': 'application/octet-stream' });
+    res.end(buf);
+    return;
+  }
+  if (req.method === 'DELETE') {
+    assert.match(String(req.headers.authorization || ''), /^AWS4-HMAC-SHA256 /);
+    s3Objects.delete(key);
+    s3DeleteCount++;
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+  res.writeHead(405);
+  res.end();
 });
 const endpoint = await serve(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
@@ -357,10 +420,38 @@ const endpoint = await serve(async (req, res) => {
       base_resp: { status_code: 0, status_msg: 'success' },
     });
   }
+  if (path === '/minimax/v1/files/upload') {
+    assert.equal(data.get('purpose'), 'video_generation_input');
+    const uploaded = data.get('file');
+    assert.ok(uploaded && uploaded.size > 0, 'MiniMax upload file non-empty');
+    assert.match(uploaded.type, /^(video\/mp4|audio\/(wav|mpeg))$/);
+    minimaxUploads++;
+    return json(res, {
+      file: { file_id: 'mm-upload-' + minimaxUploads },
+      base_resp: { status_code: 0, status_msg: 'success' },
+    });
+  }
   if (path === '/minimax/v2/video_generation') {
     assert.equal(data.model, 'MiniMax-H3');
-    assert.equal(data.resolution, '2K');
     assert.equal(data.generate_audio, true);
+    if (data.content[0]?.text === 'MiniMax H3 全模态混合') {
+      assert.equal(data.resolution, '768P', 'MiniMax-H3 normalizes unsupported 1080P to 768P');
+      const refImgs = data.content.filter((c) => c.role === 'reference_image');
+      const refVids = data.content.filter((c) => c.role === 'reference_video');
+      const refAuds = data.content.filter((c) => c.role === 'reference_audio');
+      assert.equal(refImgs.length, 2);
+      assert.equal(refVids.length, 1);
+      assert.equal(refAuds.length, 1);
+      assert.equal(refImgs[0].type, 'image_url');
+      assert.match(refImgs[0].image_url.url, /^data:image\//);
+      assert.equal(refVids[0].type, 'video_url');
+      assert.match(refVids[0].video_url.url, /^mm_file:\/\/mm-upload-\d+$/);
+      assert.equal(refAuds[0].type, 'audio_url');
+      assert.match(refAuds[0].audio_url.url, /^mm_file:\/\/mm-upload-\d+$/);
+      assert.equal(data.content.some((c) => c.role === 'first_frame' || c.role === 'last_frame'), false);
+      return json(res, { task_id: 'mm-h3-1', base_resp: { status_code: 0, status_msg: 'success' } });
+    }
+    assert.equal(data.resolution, '2K');
     assert.equal(data.content.find((c) => c.role === 'first_frame')?.type, 'image_url');
     assert.equal(data.content.find((c) => c.role === 'last_frame')?.type, 'image_url');
     if (data.content[0].text === 'minimax-balance-err') {
@@ -370,9 +461,12 @@ const endpoint = await serve(async (req, res) => {
   }
   if (path === '/minimax/v2/query/video_generation/mm-h3-1') {
     return json(res, {
-      task_id: 'mm-h3-1',
-      status: 'Success',
-      content: { url: cdn + '/video.mp4' },
+      task: {
+        id: 'mm-h3-1',
+        model: 'MiniMax-H3',
+        status: 'succeeded',
+        content: { url: cdn + '/video.mp4' },
+      },
       base_resp: { status_code: 0, status_msg: 'success' },
     });
   }
@@ -425,10 +519,35 @@ const endpoint = await serve(async (req, res) => {
       assert.equal(data.get('input_reference').type, 'image/png');
       assert.equal(data.get('seconds'), '4');
     } else if (prompt === 'seedance-fl') {
-      assert.equal(data.model, 'doubao-seedance-2-5');
+      assert.equal(data.model, 'doubao-seedance-2-5-260628');
       assert.equal(data.generate_audio, true);
       assert.equal(data.content.find((c) => c.role === 'first_frame')?.type, 'image_url');
       assert.equal(data.content.find((c) => c.role === 'last_frame')?.type, 'image_url');
+    } else if (prompt === 'seedance-omni') {
+      assert.equal(data.model, 'doubao-seedance-2-5-260628');
+      assert.equal(data.generate_audio, true);
+      const refImgs = data.content.filter((c) => c.role === 'reference_image');
+      const refVids = data.content.filter((c) => c.role === 'reference_video');
+      const refAuds = data.content.filter((c) => c.role === 'reference_audio');
+      assert.equal(refImgs.length, 2);
+      assert.equal(refVids.length, 1);
+      assert.equal(refAuds.length, 1);
+      assert.equal(refImgs[0].type, 'image_url');
+      assert.match(refImgs[0].image_url.url, /^data:image\//);
+      assert.equal(refVids[0].type, 'video_url');
+      assert.ok(
+        refVids[0].video_url.url.startsWith(`${s3Mock}/cocraft-test-bucket/tmp/`) &&
+          refVids[0].video_url.url.includes('X-Amz-Algorithm=AWS4-HMAC-SHA256') &&
+          refVids[0].video_url.url.includes('X-Amz-Signature='),
+        'Seedance reference_video must be a presigned HTTP(S) S3 URL, never base64',
+      );
+      assert.equal(refAuds[0].type, 'audio_url');
+      assert.ok(
+        refAuds[0].audio_url.url.startsWith(`${s3Mock}/cocraft-test-bucket/tmp/`) &&
+          refAuds[0].audio_url.url.includes('X-Amz-Signature='),
+        'Seedance reference_audio prefers presigned HTTP(S) S3 URL when storage is configured',
+      );
+      assert.equal(data.content.some((c) => c.role === 'first_frame' || c.role === 'last_frame'), false);
     } else if (prompt === 'recover') {
       assert.equal(data.duration, 5);
       assert.equal(data.ratio, '16:9');
@@ -522,6 +641,23 @@ const endpoint = await serve(async (req, res) => {
       return json(res, { output: { audio: { data: wav.toString('base64') } } });
     }
   }
+  if (path === '/dash/api/v1/uploads') {
+    const sp = new URL(req.url, 'http://localhost').searchParams;
+    assert.equal(sp.get('action'), 'getPolicy');
+    assert.equal(sp.get('model'), 'wan3.0-video');
+    assert.equal(req.headers['x-dashscope-ossresourceresolve'], 'enable');
+    return json(res, {
+      data: {
+        upload_host: cdn + '/oss-upload',
+        upload_dir: 'dashscope-tmp',
+        oss_access_key_id: 'fixture-oss-ak',
+        policy: 'fixture-policy',
+        signature: 'fixture-sig',
+        x_oss_object_acl: 'private',
+        x_oss_forbid_overwrite: 'true',
+      },
+    });
+  }
   if (path === '/dash/api/v1/services/aigc/video-generation/video-synthesis') {
     assert.equal(req.headers['x-dashscope-async'], 'enable');
     if (data.model === 'wan2.7-i2v') {
@@ -540,7 +676,24 @@ const endpoint = await serve(async (req, res) => {
     if (data.model === 'wan3.0-video') {
       assert.equal(data.parameters.aspect_ratio, '16:9');
       assert.equal(data.parameters.audio, true);
-      assert.equal(data.parameters.duration, 10);
+      if (data.input.media?.length) {
+        assert.equal(req.headers['x-dashscope-ossresourceresolve'], 'enable');
+        const refImgs = data.input.media.filter((m) => m.type === 'reference_image');
+        const refVids = data.input.media.filter((m) => m.type === 'reference_video');
+        const refAuds = data.input.media.filter((m) => m.type === 'reference_audio');
+        assert.equal(refImgs.length, 2);
+        assert.equal(refVids.length, 1);
+        assert.equal(refAuds.length, 1);
+        assert.match(refImgs[0].url, /^data:image\//);
+        assert.match(refVids[0].url, /^oss:\/\/dashscope-tmp\/ref-video-/);
+        assert.match(refAuds[0].url, /^oss:\/\/dashscope-tmp\/ref-audio-/);
+        assert.equal(
+          data.input.media.some((m) => m.type === 'first_frame' || m.type === 'last_frame'),
+          false,
+        );
+      } else {
+        assert.equal(data.parameters.duration, 10);
+      }
       return json(res, { output: { task_id: 'dash-vid-1', task_status: 'PENDING' } });
     }
     assert.equal(data.model, 'wan2.6-i2v');
@@ -904,8 +1057,147 @@ try {
     'minimax base_resp error surfaced',
   );
   assert.match(mmErrDone.error, /1008|insufficient balance/);
+
+  // Multimodal mixed-input video contracts (Image + Video + Audio): MiniMax-H3, Ark Seedance 2.5, DashScope Wan 3.0
+  const assertOmniLineage = (asset, label) => {
+    assert.ok(asset.duration > 0, `${label} produced valid video`);
+    const refs = asset.derivedFrom || [];
+    assert.ok(
+      refs.some((r) => r.assetId === img.id && r.via === 'omni-ref-video'),
+      `${label} lineage has ref image 1`,
+    );
+    assert.ok(
+      refs.some((r) => r.assetId === img2.id && r.via === 'omni-ref-video'),
+      `${label} lineage has ref image 2`,
+    );
+    assert.ok(
+      refs.some((r) => r.assetId === movie.id && r.via === 'omni-ref-video' && r.note === '参考视频'),
+      `${label} lineage has ref video`,
+    );
+    assert.ok(
+      refs.some((r) => r.assetId === speechAsset.id && r.via === 'omni-ref-video' && r.note === '参考音频'),
+      `${label} lineage has ref audio`,
+    );
+    assert.deepEqual(asset.source?.referenceVideoAssetIds, [movie.id]);
+    assert.deepEqual(asset.source?.referenceAudioAssetIds, [speechAsset.id]);
+  };
+
+  const mmOmni = (
+    await generate({
+      use: 'video',
+      modelId: 'video-mm-h3',
+      referenceAssetIds: [img.id, img2.id],
+      referenceVideoAssetIds: [movie.id],
+      referenceAudioAssetIds: [speechAsset.id],
+      resolution: '1080P',
+      generateAudio: true,
+      prompt: 'MiniMax H3 全模态混合',
+    })
+  ).asset;
+  assertOmniLineage(mmOmni, 'MiniMax-H3 omni');
+  assert.equal(minimaxUploads, 2, 'MiniMax /v1/files/upload called for video + audio');
+
+  // Seedance reference_video without mediaStorage configured must fail fast with helpful Chinese guidance
+  const unconfiguredSeedanceJob = await call('generation.start', {
+    use: 'video',
+    modelId: 'video-seedance25',
+    referenceAssetIds: [img.id],
+    referenceVideoAssetIds: [movie.id],
+    prompt: 'seedance-no-storage',
+  });
+  const unconfiguredDone = await until(
+    () => readJob(unconfiguredSeedanceJob.id),
+    (j) => j && ['failed', 'completed'].includes(j.status),
+    'unconfigured Seedance reference_video should fail with storage hint',
+  );
+  assert.equal(unconfiguredDone.status, 'failed');
+  assert.match(String(unconfiguredDone.error || ''), /HTTPS 直链|素材与存储/);
+
+  // Test S3 temporary media storage round-trip (PUT + presigned GET + DELETE) and encrypted settings persistence
+  secrets.s3 = 'sk-fixture-' + randomUUID();
+  const msDraft = {
+    enabled: true,
+    preset: 'custom',
+    endpoint: s3Mock,
+    region: 'cn-beijing',
+    bucket: 'cocraft-test-bucket',
+    accessKeyId: 'ak-fixture',
+    secretAccessKey: secrets.s3,
+    pathStyle: true,
+    prefix: 'tmp',
+    expiresSeconds: 900,
+  };
+  const msTestRes = await call('mediaStorage.test', { config: msDraft });
+  assert.equal(msTestRes.ok, true, 'mediaStorage.test round-trip should pass');
+  assert.equal(s3PutCount, 1, 'mediaStorage.test performed 1 SigV4 PUT');
+  assert.equal(s3GetCount, 1, 'mediaStorage.test performed 1 presigned GET readback');
+  assert.equal(s3DeleteCount, 1, 'mediaStorage.test cleaned up probe via SigV4 DELETE');
+
+  const savedMsSettings = await call('settings.save', { mediaStorage: msDraft });
+  assert.equal(savedMsSettings.mediaStorage.enabled, true);
+  assert.equal(savedMsSettings.mediaStorage.hasSecretAccessKey, true);
+  assert.equal(savedMsSettings.mediaStorage.secretAccessKey, undefined, 'Secret key must never be returned to renderer');
+
+  // Re-test mediaStorage.test omitting secretAccessKey (must reuse decrypted saved secret for matching endpoint+bucket)
+  const { secretAccessKey: _omitSk, ...msWithoutSk } = msDraft;
+  const msRetestRes = await call('mediaStorage.test', { config: msWithoutSk });
+  assert.equal(msRetestRes.ok, true, 'mediaStorage.test should reuse saved encrypted secret for matching target');
+  assert.equal(s3PutCount, 2);
+
+  const arkOmni = (
+    await generate({
+      use: 'video',
+      modelId: 'video-seedance25',
+      referenceAssetIds: [img.id, img2.id],
+      referenceVideoAssetIds: [movie.id],
+      referenceAudioAssetIds: [speechAsset.id],
+      generateAudio: true,
+      prompt: 'seedance-omni',
+    })
+  ).asset;
+  assertOmniLineage(arkOmni, 'Ark Seedance 2.5 omni');
+  assert.equal(s3PutCount, 4, 'Ark Seedance omni uploaded reference video + audio to S3 temp storage');
+
+  const wan3Omni = (
+    await generate({
+      use: 'video',
+      modelId: 'video-wan3',
+      referenceAssetIds: [img.id, img2.id],
+      referenceVideoAssetIds: [movie.id],
+      referenceAudioAssetIds: [speechAsset.id],
+      aspectRatio: '16:9',
+      seconds: 6,
+      generateAudio: true,
+      prompt: '万相3.0全模态混合',
+    })
+  ).asset;
+  assertOmniLineage(wan3Omni, 'DashScope Wan 3.0 omni');
+  assert.equal(dashOssUploads, 2, 'DashScope temp OSS uploaded video + audio');
+
+  await assert.rejects(
+    call('generation.start', {
+      use: 'video',
+      modelId: 'video-dash',
+      referenceAssetIds: [img.id],
+      referenceVideoAssetIds: [movie.id],
+      prompt: 'unsupported-mixed',
+    }),
+    /不支持多模态参考视频\/音频/,
+  );
+  await assert.rejects(
+    call('generation.start', {
+      use: 'video',
+      modelId: 'video-mm-h3',
+      referenceAssetIds: [img.id],
+      lastFrameAssetId: img2.id,
+      referenceVideoAssetIds: [movie.id],
+      prompt: 'mutually-exclusive-fl-and-omni',
+    }),
+    /互斥/,
+  );
+
   console.log(
-    'PASS Multi-Provider v2 contracts: DashScope (Qwen-Image 3.0 / Z-Image / Wan 2.7 I2V / HappyHorse 1.1 R2V / Wan 3.0), Ark (Seedream 5.5 transparent multi-ref / Seedance 2.5 first+last+audio), MiniMax (H3 v2 / Hailuo v1+retrieve / H3-Image edits / image-01 / Speech 2.8 / base_resp error)',
+    'PASS Multi-Provider v2 + Omni-Modal contracts: DashScope (Qwen-Image 3.0 / Z-Image / Wan 2.7 I2V / HappyHorse 1.1 R2V / Wan 3.0 + OSS omni video+audio), Ark (Seedream 5.5 transparent multi-ref / Seedance 2.5 first+last+omni), MiniMax (H3 v2 first+last+omni /v1/files/upload mm_file:// / Hailuo v1+retrieve / H3-Image edits / image-01 / Speech 2.8 / base_resp error)',
   );
   assert.match(
     (await generate({ use: 'vision', assetId: movie.id, prompt: 'video-sample' })).text,

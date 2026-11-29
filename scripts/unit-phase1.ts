@@ -993,7 +993,7 @@ assert.ok(
   const coreMatch = toolServiceSrc.match(/export const COCRAFT_CORE_TOOLS = \[([\s\S]*?)\] as const;/);
   assert.ok(coreMatch, 'COCRAFT_CORE_TOOLS exported in electron/tool-service.ts');
   const coreTools = [...coreMatch[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
-  assert.equal(coreTools.length, 20, `Expected 20 canonical shared core tools, got ${coreTools.length}`);
+  assert.equal(coreTools.length, 22, `Expected 22 canonical shared core tools, got ${coreTools.length}`);
   const workerSrc = readFileSync('electron/agent-worker.ts', 'utf8');
   const mcpSrc = readFileSync('scripts/cocraft-mcp.mjs', 'utf8');
   for (const tool of coreTools) {
@@ -1004,6 +1004,8 @@ assert.ok(
     'cocraft_publish_edit',
     'cocraft_list_models',
     'cocraft_list_presets',
+    'cocraft_list_fonts',
+    'cocraft_list_creative_catalog',
     'cocraft_add_preset_clip',
     'cocraft_list_studio_media',
     'cocraft_prepare_studio_media',
@@ -1059,7 +1061,8 @@ assert.ok(
   assert.ok(curatedModelsByProtocol.dashscope.some((m) => m.modelId === 'happyhorse-1.1-i2v'));
   assert.ok(curatedModelsByProtocol.dashscope.some((m) => m.modelId === 'happyhorse-1.1-r2v'));
   assert.ok(curatedModelsByProtocol.ark.some((m) => m.modelId === 'doubao-seedream-5-5-261028'));
-  assert.ok(curatedModelsByProtocol.ark.some((m) => m.modelId === 'doubao-seedance-2-5'));
+  assert.ok(curatedModelsByProtocol.ark.some((m) => m.modelId === 'doubao-seedance-2-5-flash-261115'));
+  assert.ok(curatedModelsByProtocol.ark.some((m) => m.modelId === 'doubao-seedance-2-5-260628'));
   assert.ok(curatedModelsByProtocol.minimax.some((m) => m.modelId === 'MiniMax-H3'));
   assert.ok(curatedModelsByProtocol.minimax.some((m) => m.modelId === 'MiniMax-Hailuo-2.3'));
   assert.ok(curatedModelsByProtocol.minimax.some((m) => m.modelId === 'MiniMax-H3-Image'));
@@ -2415,20 +2418,261 @@ assert.ok(
     }
   }
   assert.deepEqual(duplicates, [], 'No duplicate IPC method keys across electron/ipc modules');
-  assert.equal(methodSet.size, 78, `Expected 78 IPC methods across domain modules, got ${methodSet.size}`);
+  assert.equal(methodSet.size, 83, `Expected 83 IPC methods across domain modules, got ${methodSet.size}`);
   for (const critical of [
     'boot',
     'project.edit',
     'media.relink',
     'agent.start',
     'providers.inspect',
+    'mediaStorage.test',
     'mcp.client.test',
     'stage.shootDirectorShots',
     'asset.trimSilence',
+    'prompt.polish',
     'system1.autoReframeBranch',
+    'fonts.list',
+    'fonts.import',
+    'lut.import',
   ]) {
     assert.ok(methodSet.has(critical), `Missing critical IPC handler: ${critical}`);
   }
+
+  // ── v0.7.0 Regression Suite: Fonts, Creative Catalog, Pro NLE & Omni-Modal Video ──
+  const { BUILT_IN_FONTS, resolveFontFamilyCss, buildFontFacesCss, mergeFontCatalog } = await import(
+    '../src/core/fonts'
+  );
+  assert.ok(BUILT_IN_FONTS.filter((f) => f.source === 'builtin').length >= 10, 'At least 10 bundled SIL OFL fonts');
+  assert.ok(resolveFontFamilyCss('Smiley Sans').includes('"Smiley Sans"'), 'Custom family resolves cleanly');
+  const facesCss = buildFontFacesCss(BUILT_IN_FONTS, 'http://127.0.0.1:9999/tok');
+  assert.ok(facesCss.includes('@font-face') && facesCss.includes('fonts/builtin/'), 'buildFontFacesCss generates font-face rules');
+  assert.ok(mergeFontCatalog(BUILT_IN_FONTS, [], []).length === BUILT_IN_FONTS.length, 'mergeFontCatalog deduplicates');
+
+  const {
+    TEXT_STYLE_PRESETS,
+    COLOR_LOOK_PRESETS,
+    STICKER_CATALOG,
+    MASK_PRESETS,
+    parseCubeLutToColorMatrix,
+  } = await import('../src/core/creativeCatalog');
+  const { BUILT_IN_TRANSITIONS } = await import('../src/core/presets');
+  assert.equal(BUILT_IN_TRANSITIONS.length, 20, '20 built-in A/B transitions registered');
+  assert.equal(TEXT_STYLE_PRESETS.length, 14, '14 stylized text/caption presets');
+  assert.equal(COLOR_LOOK_PRESETS.length, 12, '12 cinema color looks');
+  assert.equal(STICKER_CATALOG.length, 18, '18 parametric stickers & hand-drawn annotations');
+  assert.equal(MASK_PRESETS.length, 6, '6 mask presets');
+  const sampleCube = [
+    'TITLE "Identity Warm"',
+    'LUT_3D_SIZE 2',
+    '0.0 0.0 0.0',
+    '1.0 0.0 0.0',
+    '0.0 1.0 0.0',
+    '1.0 1.0 0.0',
+    '0.0 0.0 1.0',
+    '1.0 0.0 1.0',
+    '0.0 1.0 1.0',
+    '1.0 1.0 1.0',
+  ].join('\n');
+  const parsedLut = parseCubeLutToColorMatrix(sampleCube, 'sample.cube');
+  assert.equal(parsedLut.matrix.length, 20, '3D LUT parses to 20-element 5x4 color matrix');
+  assert.ok(Math.abs(parsedLut.matrix[0] - 1) < 0.01 && Math.abs(parsedLut.matrix[6] - 1) < 0.01);
+
+  const {
+    rippleTrimToPlayheadOperations,
+    freezeFrameOperations,
+    extractClipAttributes,
+    pasteClipAttributesOperations,
+    applyCaptionStyleToTrackOperations,
+    upsertMarkerOperations,
+    removeMarkerOperations,
+    findNextCutOrMarkerFrame,
+    changeClipSpeedOperations,
+  } = await import('../src/core/nle');
+  const nleProj = newProject('NLE Pro Test');
+  nleProj.assets.push({
+    id: 'vid_nle',
+    name: 'clip.mp4',
+    kind: 'video',
+    path: '/tmp/clip.mp4',
+    duration: 10,
+    createdAt: new Date().toISOString(),
+  });
+  const nleSeq = nleProj.sequences[0];
+  nleSeq.clips = [
+    { ...newClip('video', 0, 'vid_nle'), id: 'v1', name: 'Shot 1', duration: 90, sourceIn: 0 },
+    { ...newClip('video', 90, 'vid_nle'), id: 'v2', name: 'Shot 2', duration: 90, sourceIn: 0 },
+    { ...newClip('caption', 0), id: 'cap1', name: 'Cap 1', duration: 60, props: { text: '一', fontFamily: 'Smiley Sans', color: '#fde047' } },
+    { ...newClip('caption', 60), id: 'cap2', name: 'Cap 2', duration: 60, props: { text: '二', fontFamily: 'sans', color: '#ffffff' } },
+  ];
+  const afterFreeze = applyOperations(nleProj, freezeFrameOperations(nleSeq, nleSeq.clips[0], 30, 2).operations);
+  assert.ok(afterFreeze.sequences[0].clips.some((c) => c.props.freezeFrame === 30), 'Freeze frame creates valid frozen clip');
+  const afterSpeed = applyOperations(nleProj, changeClipSpeedOperations(nleSeq, nleSeq.clips[0], 0.5));
+  assert.equal(afterSpeed.sequences[0].clips.find((c) => c.id === 'v1')?.props.playbackRate, 0.5, '0.5x slow-mo validates cleanly');
+  const afterRippleW = applyOperations(nleProj, rippleTrimToPlayheadOperations(nleSeq, nleSeq.clips[0], 45, 'end'));
+  assert.equal(afterRippleW.sequences[0].clips.find((c) => c.id === 'v2')?.start, 45, 'W ripple trim pulls following clips');
+  const afterMarker = applyOperations(nleProj, upsertMarkerOperations(nleSeq, { frame: 45, label: 'Beat 1', color: '#38bdf8' }));
+  assert.equal(afterMarker.sequences[0].markers?.length, 1, 'Timeline markers persist through applyOperations');
+  assert.equal(findNextCutOrMarkerFrame(afterMarker.sequences[0], 0, 'next'), 45, 'Cut/marker jump hits marker');
+  const afterRmMarker = applyOperations(afterMarker, removeMarkerOperations(afterMarker.sequences[0], afterMarker.sequences[0].markers![0].id));
+  assert.equal(afterRmMarker.sequences[0].markers?.length, 0, 'Marker deletion works');
+  const afterCapSync = applyOperations(nleProj, applyCaptionStyleToTrackOperations(nleSeq, nleSeq.clips[2]));
+  assert.equal(afterCapSync.sequences[0].clips.find((c) => c.id === 'cap2')?.props.fontFamily, 'Smiley Sans', 'Caption style sync copies fontFamily');
+  const copiedAttrs = extractClipAttributes({ ...nleSeq.clips[0], props: { ...nleSeq.clips[0].props, colorLook: 'kodak-warm', cropTop: 8 } });
+  const afterPasteAttrs = applyOperations(nleProj, pasteClipAttributesOperations(nleSeq, ['v2'], copiedAttrs, ['color', 'cropMask']));
+  assert.equal(afterPasteAttrs.sequences[0].clips.find((c) => c.id === 'v2')?.props.colorLook, 'kodak-warm', 'Paste attributes applies colorLook');
+
+  const { modelInputCapabilities: omniCaps, recommendModelForInputs: omniRec } = await import('../src/core/models');
+  const h3Caps = omniCaps({ adapter: 'minimax-video', modelId: 'MiniMax-H3' });
+  const seedanceCaps = omniCaps({ adapter: 'ark-video', modelId: 'doubao-seedance-2-5' });
+  const wan3Caps = omniCaps({ adapter: 'dashscope-video', modelId: 'wan3.0-video' });
+  assert.ok(h3Caps.supportsMixedMediaRefs && (h3Caps.maxReferenceVideos ?? 0) >= 3 && (h3Caps.maxReferenceAudios ?? 0) >= 3);
+  assert.ok(seedanceCaps.supportsMixedMediaRefs && (seedanceCaps.maxReferenceVideos ?? 0) >= 3 && (seedanceCaps.maxReferenceAudios ?? 0) >= 3);
+  assert.ok(wan3Caps.supportsMixedMediaRefs && (wan3Caps.maxReferenceVideos ?? 0) >= 5 && (wan3Caps.maxReferenceAudios ?? 0) >= 5);
+  const mockSettings = {
+    providers: [{ id: 'p_mm', name: 'MiniMax', protocol: 'minimax' as const, baseUrl: 'https://api.minimaxi.com', hasApiKey: true, requiresKey: true }],
+    models: [
+      { id: 'm_old', providerId: 'p_mm', name: 'Hailuo', modelId: 'MiniMax-Hailuo-2.3', capabilities: ['video' as const], adapter: 'minimax-video' as const, parameters: {} },
+      { id: 'm_h3', providerId: 'p_mm', name: 'H3', modelId: 'MiniMax-H3', capabilities: ['video' as const], adapter: 'minimax-video' as const, parameters: {} },
+    ],
+    defaults: { video: 'm_old' },
+  } as any;
+  assert.equal(omniRec(mockSettings, 'video', { refCount: 1, refVideoCount: 1, refAudioCount: 1 })?.id, 'm_h3', 'Auto-recommends omni-modal video model when video/audio refs are attached');
+
+  // ── Multimodal @ Prompt Refs, 3D Previs Detection & Provider Syntax Translation ──
+  const {
+    is3DPrevisAsset,
+    buildIndexedPromptRefs,
+    suggestDirectorPromptTemplates,
+    translatePromptForProvider,
+    matchPromptAtTrigger,
+  } = await import('../src/core/promptRefs');
+  assert.equal(
+    is3DPrevisAsset({
+      name: 'S1 · 主镜建立 (3s 预演视频)',
+      kind: 'video',
+      tags: ['3D预演视频'],
+      derivedFrom: [{ via: 'bake-3d-video', note: '录自片场' }],
+    }),
+    true,
+    '3D baked previs video must be recognized',
+  );
+  assert.equal(is3DPrevisAsset({ name: 'interview.mp4', kind: 'video' }), false);
+  const idxRefs = buildIndexedPromptRefs([
+    { kind: 'image', label: '曼哈顿参考', assetId: 'img1' },
+    { kind: 'video', label: 'S1 预演', assetId: 'vid1', is3DPrevis: true },
+    { kind: 'audio', label: '环境底乐', assetId: 'aud1' },
+  ]);
+  assert.deepEqual(idxRefs.map((r) => r.token), ['@图1', '@视频1', '@音频1']);
+  const tpls = suggestDirectorPromptTemplates({ use: 'video', action: 'omni-ref-video', refs: idxRefs });
+  assert.ok(tpls.length >= 2 && tpls[0].prompt.includes('@视频1') && tpls[0].prompt.includes('@图1'));
+  const solo3D = suggestDirectorPromptTemplates({ use: 'video', action: 'omni-ref-video', refs: [idxRefs[1]] });
+  assert.ok(solo3D.some((t) => t.id === '3d-to-real-cinema' && t.prompt.includes('@视频1')));
+  assert.equal(
+    translatePromptForProvider('遵循 @视频1 运镜，参考 @图1 风格，配合 @音频1 节奏', 'dashscope-kling', {
+      imageCount: 1,
+      videoCount: 1,
+      audioCount: 1,
+    }),
+    '遵循 <<<video_1>>> 运镜，参考 <<<image_1>>> 风格，配合 <<<audio_1>>> 节奏',
+    'Kling Omni translates @ tokens to <<<modality_N>>>',
+  );
+  assert.equal(
+    translatePromptForProvider('遵循 @视频1 运镜，参考 @图1 风格', 'ark', { imageCount: 1, videoCount: 1 }),
+    '遵循 视频1 运镜，参考 图片1 风格',
+    'Ark Seedance normalizes @图N/@视频N to official 图片N/视频N',
+  );
+  assert.equal(
+    translatePromptForProvider('遵循 @视频1 运镜，参考 @图1 风格', 'dashscope-wan', { imageCount: 1, videoCount: 1 }),
+    '遵循 视频1 运镜，参考 图1 风格',
+    'DashScope Wan strips @ cleanly',
+  );
+  assert.deepEqual(matchPromptAtTrigger('保持 @视', 5), { start: 3, end: 5, query: '视' });
+  assert.equal(matchPromptAtTrigger('保持 @视频1 的运镜', 10), null);
+
+  // ── Universal S3-Compatible Temporary Media Storage & SigV4 Presign ──
+  const { MEDIA_STORAGE_PRESETS, defaultMediaStorageSettings, isMediaStorageConfigured } = await import(
+    '../src/core/mediaStorage'
+  );
+  const { presignS3GetUrl, buildTempObjectKey } = await import('../electron/media-storage');
+  assert.equal(MEDIA_STORAGE_PRESETS.length, 6, '6 built-in S3 presets (TOS/OSS/COS/R2/GCS/Custom)');
+  for (const id of ['volc-tos', 'aliyun-oss', 'tencent-cos', 'cloudflare-r2', 'google-gcs', 'custom']) {
+    assert.ok(MEDIA_STORAGE_PRESETS.some((p) => p.id === id), `Missing media storage preset: ${id}`);
+  }
+  const defStorage = defaultMediaStorageSettings();
+  assert.equal(isMediaStorageConfigured(defStorage), false, 'Default storage starts disabled');
+  assert.equal(
+    isMediaStorageConfigured({
+      ...defStorage,
+      enabled: true,
+      bucket: 'my-bucket',
+      accessKeyId: 'ak-123',
+      hasSecretAccessKey: true,
+    }),
+    true,
+    'Configured enabled storage passes check',
+  );
+  const tempKey = buildTempObjectKey('/cocraft-tmp/', 'S1 3D 预演.mp4');
+  assert.match(tempKey, /^cocraft-tmp\/\d{8}\/[0-9a-f]{12}-.*\.mp4$/);
+
+  const fixedNow = new Date('2026-11-29T01:00:00.000Z');
+  const vhostUrl = presignS3GetUrl(
+    {
+      ...defStorage,
+      enabled: true,
+      endpoint: 'https://tos-s3-cn-beijing.volces.com',
+      region: 'cn-beijing',
+      bucket: 'my-private-bucket',
+      accessKeyId: 'AKTEST123',
+      pathStyle: false,
+      expiresSeconds: 900,
+    },
+    'SKSECRET456',
+    'cocraft-tmp/20261129/demo.mp4',
+    fixedNow,
+  );
+  assert.ok(
+    vhostUrl.startsWith('https://my-private-bucket.tos-s3-cn-beijing.volces.com/cocraft-tmp/20261129/demo.mp4?'),
+    'Virtual-hosted presigned URL prepends bucket subdomain',
+  );
+  assert.ok(vhostUrl.includes('X-Amz-Algorithm=AWS4-HMAC-SHA256'), 'SigV4 algorithm parameter present');
+  assert.ok(vhostUrl.includes('X-Amz-Expires=900'), 'Presigned URL expires in 900s');
+  assert.match(vhostUrl, /&X-Amz-Signature=[0-9a-f]{64}$/, '64-hex SigV4 signature present');
+
+  const gcsPathUrl = presignS3GetUrl(
+    {
+      ...defStorage,
+      enabled: true,
+      preset: 'google-gcs',
+      endpoint: 'https://storage.googleapis.com',
+      region: 'auto',
+      bucket: 'gcs-bucket',
+      accessKeyId: 'GOOGHMAC1',
+      pathStyle: true,
+      expiresSeconds: 600,
+    },
+    'GCSSK',
+    'tmp/clip.mp4',
+    fixedNow,
+  );
+  assert.ok(
+    gcsPathUrl.startsWith('https://storage.googleapis.com/gcs-bucket/tmp/clip.mp4?'),
+    'Path-style presigned URL places bucket in path',
+  );
+  assert.equal(
+    presignS3GetUrl(
+      {
+        ...defStorage,
+        enabled: true,
+        bucket: 'b',
+        accessKeyId: 'ak',
+        publicBaseUrl: 'https://cdn.example.com/',
+      },
+      'sk',
+      'tmp/clip.mp4',
+    ),
+    'https://cdn.example.com/tmp/clip.mp4',
+    'Optional publicBaseUrl overrides presigned host cleanly',
+  );
 }
 
 console.log('PASS · all Phase 1 + v0.5 + Wave B + Wave C + Wave D (v0.6.0) + Milestone 1–3 + Unified Tools + Multi-Provider v2 + Create Canvas v2 & v3 + M1–M3 + Spatial Stage + MCP Client + Multi-Track & Curve Drawer + Full 3D Director Studio regression tests');

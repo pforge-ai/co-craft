@@ -1,10 +1,19 @@
 import { PresetContent } from './Presets';
 import { getPreset, isLightHex, resolveProjectStyle } from '../core/presets';
+import { BUILT_IN_FONTS, buildFontFacesCss, resolveFontFamilyCss } from '../core/fonts';
 import { evaluateKeyframeTrack, resolveClipPropsAtFrame } from '../core/keyframes';
 import { getClipCompositingOrder, isClipTrackActive } from '../core/tracks';
 import { ThreeCanvas, TeardownStage } from './ThreeStage';
 import { SpatialStage } from './SpatialStage';
 import { DirectorStageProvider, useDirectorStage } from './DirectorContext';
+import {
+  AdjustmentLayerRenderer,
+  ClipMaskWrapper,
+  ColorGradeSvgFilter,
+  renderTransitionStyles,
+  StickerOverlayRenderer,
+  VisualEffectsOverlay,
+} from './CreativeEffects';
 import type { SpatialRenderPass } from '../core/spatialStage';
 import RoughPrimitives, { rough } from './RoughPrimitives';
 import React, { useMemo } from 'react';
@@ -25,12 +34,13 @@ import {
   spring,
   getRemotionEnvironment,
 } from 'remotion';
-import type { Project, Sequence as FilmSequence, Clip, CodeComponent, TransitionType } from '../core/types';
+import type { Project, Sequence as FilmSequence, Clip, CodeComponent, FontEntry, TransitionType } from '../core/types';
 
 export interface FilmProps extends Record<string, unknown> {
   project: Project;
   sequenceId: string;
   mediaOrigin: string;
+  fonts?: FontEntry[];
   paused?: boolean;
   selectedClipId?: string | null;
   liveOverride?: { clipId: string; props: Record<string, unknown> } | null;
@@ -54,19 +64,6 @@ function rgbaFromColor(hex: string, alpha: number): string {
     return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
   }
   return c;
-}
-
-function resolveFontStack(familyKey: unknown): string {
-  switch (String(familyKey || 'sans')) {
-    case 'serif':
-      return '"Songti SC", "Noto Serif SC", Georgia, serif';
-    case 'mono':
-      return '"SF Mono", Menlo, Monaco, Consolas, monospace';
-    case 'rounded':
-      return '"PingFang SC", "Hiragino Maru Gothic ProN", "SF Pro Rounded", sans-serif';
-    default:
-      return '-apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif';
-  }
 }
 
 function buildFilterCss(p: Record<string, unknown>): string | undefined {
@@ -288,11 +285,112 @@ function Title({
   const padX = bgOn ? Number(p.bgPaddingX ?? (isCaption ? 22 : 20)) : 0;
   const padY = bgOn ? Number(p.bgPaddingY ?? (isCaption ? 10 : 10)) : 0;
   const radius = bgOn ? Number(p.bgRadius ?? (isCaption ? 8 : 10)) : 0;
-  const shadowCss = p.shadowEnabled
-    ? `0 ${Number(p.shadowOffsetY ?? 4)}px ${Number(p.shadowBlur ?? 14)}px ${String(p.shadowColor || 'rgba(0,0,0,0.65)')}`
-    : isCaption && !bgOn
-      ? '0 2px 12px rgba(0,0,0,0.6)'
+  const bgBorderWidth = bgOn ? Math.max(0, Number(p.bgBorderWidth ?? 0)) : 0;
+  const bgBorderCss =
+    bgBorderWidth > 0
+      ? `${bgBorderWidth}px solid ${String(p.bgBorderColor || 'rgba(255,255,255,0.22)')}`
       : undefined;
+  const bgBackdropBlur = bgOn ? Math.max(0, Number(p.bgBackdropBlur ?? 0)) : 0;
+
+  const shadowParts: string[] = [];
+  if (p.shadowEnabled) {
+    shadowParts.push(
+      `${Number(p.shadowOffsetX ?? 0)}px ${Number(p.shadowOffsetY ?? 4)}px ${Number(p.shadowBlur ?? 14)}px ${String(p.shadowColor || 'rgba(0,0,0,0.65)')}`,
+    );
+  } else if (isCaption && !bgOn) {
+    shadowParts.push('0 2px 12px rgba(0,0,0,0.6)');
+  }
+  if (p.glowEnabled) {
+    const gc = String(p.glowColor || p.color || '#00d8ff');
+    const gb = Math.max(2, Number(p.glowBlur ?? 20));
+    shadowParts.push(`0 0 ${Math.round(gb * 0.45)}px ${gc}`, `0 0 ${gb}px ${gc}`);
+  }
+  const shadowCss = shadowParts.length ? shadowParts.join(', ') : undefined;
+
+  const isHollow = Boolean(p.hollowText);
+  const hasDoubleStroke = Boolean(p.doubleStroke);
+  const strokeCss =
+    p.strokeEnabled || isHollow
+      ? `${Number(p.strokeWidth ?? (isHollow ? 3.5 : 2))}px ${String(p.strokeColor || (isHollow ? p.color || '#ffffff' : '#000000'))}`
+      : undefined;
+  const doubleStrokeCss = hasDoubleStroke
+    ? `${Number(p.doubleStrokeWidth ?? Number(p.strokeWidth ?? 6) + 5)}px ${String(p.doubleStrokeColor || '#ffffff')}`
+    : undefined;
+  const rawTransform = String(p.textTransform || 'none');
+  const textTransformCss: React.CSSProperties['textTransform'] =
+    rawTransform === 'uppercase' || rawTransform === 'lowercase' || rawTransform === 'capitalize'
+      ? rawTransform
+      : 'none';
+  const resolvedInkColor = String(p.color || inkFallback);
+
+  const renderMainTextBody = () => {
+    if (p.wordHighlight && animIn !== 'type') {
+      const hlColor = String(p.wordHighlightColor || '#fde047');
+      const explicitTimings = Array.isArray(p.wordTimings)
+        ? (p.wordTimings as { word: string; startSec: number; endSec: number }[])
+        : null;
+      if (explicitTimings && explicitTimings.length > 0) {
+        const tSec = frame / Math.max(1, fps);
+        return explicitTimings.map((wt, i) => {
+          const isActive = tSec >= wt.startSec && tSec <= wt.endSec;
+          const isPast = tSec > wt.endSec;
+          return (
+            <span
+              key={i}
+              style={{
+                display: 'inline-block',
+                color: isActive ? hlColor : undefined,
+                opacity: isActive || isPast ? 1 : 0.62,
+                transform: isActive ? 'scale(1.06)' : undefined,
+                transformOrigin: 'center bottom',
+              }}
+            >
+              {wt.word}
+            </span>
+          );
+        });
+      }
+      const tokens = tokenizeCaptionUnits(visible);
+      const weights = tokens.map((tk) => Math.max(1, tk.trim().length));
+      const totalW = weights.reduce((a, b) => a + b, 0);
+      const progressW = (frame / Math.max(1, clip.duration - 1)) * totalW;
+      let acc = 0;
+      return tokens.map((tk, i) => {
+        const startW = acc;
+        acc += weights[i];
+        const isActive = progressW >= startW && progressW <= acc + 0.001;
+        const isPast = progressW > acc + 0.001;
+        if (!tk.trim()) return <React.Fragment key={i}>{tk}</React.Fragment>;
+        return (
+          <span
+            key={i}
+            style={{
+              display: 'inline-block',
+              color: isActive ? hlColor : undefined,
+              opacity: isActive || isPast ? 1 : 0.64,
+              transform: isActive ? 'scale(1.06)' : undefined,
+              transformOrigin: 'center bottom',
+            }}
+          >
+            {tk}
+          </span>
+        );
+      });
+    }
+    return visible;
+  };
+
+  const mainTextStyle: React.CSSProperties = {
+    fontSize: size,
+    fontWeight: Number(p.fontWeight ?? (editorial ? 400 : 650)),
+    fontStyle: p.italic ? 'italic' : 'normal',
+    textDecoration: p.underline ? 'underline' : 'none',
+    textTransform: textTransformCss,
+    lineHeight: Number(p.lineHeight ?? 1.28),
+    letterSpacing: p.letterSpacing !== undefined ? Number(p.letterSpacing) : editorial ? size * 0.04 : 0,
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-word',
+  };
 
   return (
     <AbsoluteFill
@@ -300,7 +398,7 @@ function Title({
         justifyContent: pos === 'bottom' ? 'flex-end' : pos === 'top' ? 'flex-start' : 'center',
         alignItems: align === 'left' ? 'flex-start' : align === 'right' ? 'flex-end' : 'center',
         padding: `${height * 0.08}px ${width * 0.07}px`,
-        fontFamily: resolveFontStack(p.fontFamily),
+        fontFamily: resolveFontFamilyCss(p.fontFamily),
       }}
     >
       <div
@@ -310,9 +408,12 @@ function Title({
           maxWidth: '92%',
           textAlign: align,
           background: bgColor,
+          border: bgBorderCss,
+          backdropFilter: bgBackdropBlur > 0 ? `blur(${bgBackdropBlur}px)` : undefined,
+          WebkitBackdropFilter: bgBackdropBlur > 0 ? `blur(${bgBackdropBlur}px)` : undefined,
           padding: bgOn ? `${padY}px ${padX}px` : '4px 6px',
           borderRadius: radius,
-          color: String(p.color || inkFallback),
+          color: resolvedInkColor,
           textShadow: shadowCss,
           opacity: fadeOpacity * Number(p.opacity ?? 1),
           filter: blurAnim > 0.1 ? `blur(${blurAnim.toFixed(1)}px)` : undefined,
@@ -333,77 +434,36 @@ function Title({
             {String(p.subtitle)}
           </div>
         )}
-        <div
-          style={{
-            fontSize: size,
-            fontWeight: Number(p.fontWeight ?? (editorial ? 400 : 650)),
-            fontStyle: p.italic ? 'italic' : 'normal',
-            textDecoration: p.underline ? 'underline' : 'none',
-            lineHeight: Number(p.lineHeight ?? 1.28),
-            letterSpacing: p.letterSpacing !== undefined ? Number(p.letterSpacing) : editorial ? size * 0.04 : 0,
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-            WebkitTextStroke: p.strokeEnabled
-              ? `${Number(p.strokeWidth ?? 2)}px ${String(p.strokeColor || '#000000')}`
-              : undefined,
-            paintOrder: 'stroke fill',
-          }}
-        >
-          {p.wordHighlight && animIn !== 'type' ? (() => {
-            const hlColor = String(p.wordHighlightColor || '#fde047');
-            const explicitTimings = Array.isArray(p.wordTimings)
-              ? (p.wordTimings as { word: string; startSec: number; endSec: number }[])
-              : null;
-            if (explicitTimings && explicitTimings.length > 0) {
-              const tSec = frame / Math.max(1, fps);
-              return explicitTimings.map((wt, i) => {
-                const isActive = tSec >= wt.startSec && tSec <= wt.endSec;
-                const isPast = tSec > wt.endSec;
-                return (
-                  <span
-                    key={i}
-                    style={{
-                      display: 'inline-block',
-                      color: isActive ? hlColor : undefined,
-                      opacity: isActive || isPast ? 1 : 0.62,
-                      transform: isActive ? 'scale(1.06)' : undefined,
-                      transformOrigin: 'center bottom',
-                    }}
-                  >
-                    {wt.word}
-                  </span>
-                );
-              });
-            }
-            const tokens = tokenizeCaptionUnits(visible);
-            const weights = tokens.map((tk) => Math.max(1, tk.trim().length));
-            const totalW = weights.reduce((a, b) => a + b, 0);
-            const progressW = (frame / Math.max(1, clip.duration - 1)) * totalW;
-            let acc = 0;
-            return tokens.map((tk, i) => {
-              const startW = acc;
-              acc += weights[i];
-              const isActive = progressW >= startW && progressW <= acc + 0.001;
-              const isPast = progressW > acc + 0.001;
-              if (!tk.trim()) return <React.Fragment key={i}>{tk}</React.Fragment>;
-              return (
-                <span
-                  key={i}
-                  style={{
-                    display: 'inline-block',
-                    color: isActive ? hlColor : undefined,
-                    opacity: isActive || isPast ? 1 : 0.64,
-                    transform: isActive ? 'scale(1.06)' : undefined,
-                    transformOrigin: 'center bottom',
-                  }}
-                >
-                  {tk}
-                </span>
-              );
-            });
-          })() : (
-            visible
+        <div style={{ position: 'relative' }}>
+          {hasDoubleStroke && doubleStrokeCss && (
+            <div
+              aria-hidden="true"
+              style={{
+                ...mainTextStyle,
+                position: 'absolute',
+                inset: 0,
+                pointerEvents: 'none',
+                color: 'transparent',
+                WebkitTextFillColor: 'transparent',
+                WebkitTextStroke: doubleStrokeCss,
+                paintOrder: 'stroke fill',
+              }}
+            >
+              {visible}
+            </div>
           )}
+          <div
+            style={{
+              ...mainTextStyle,
+              position: 'relative',
+              color: isHollow ? 'transparent' : undefined,
+              WebkitTextFillColor: isHollow ? 'transparent' : undefined,
+              WebkitTextStroke: strokeCss,
+              paintOrder: 'stroke fill',
+            }}
+          >
+            {renderMainTextBody()}
+          </div>
         </div>
         {editorial && (
           <div
@@ -701,7 +761,7 @@ function Content({
   isSelected?: boolean;
 }) {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
   const keyframedProps = resolveClipPropsAtFrame(rawClip, frame);
   const resolvedProps = liveOverrideProps ? { ...keyframedProps, ...liveOverrideProps } : keyframedProps;
   const clip = resolvedProps === rawClip.props ? rawClip : { ...rawClip, props: resolvedProps };
@@ -709,13 +769,29 @@ function Content({
   const borderRadius = Number(clip.props.borderRadius || 0);
   const filterCss = buildFilterCss(clip.props);
   const vignette = Number(clip.props.vignette || 0);
+  const rawPlaybackRate = Number(clip.props.playbackRate ?? 1);
+  const playbackRate =
+    Number.isFinite(rawPlaybackRate) && rawPlaybackRate > 0 ? Math.max(0.25, Math.min(4, rawPlaybackRate)) : 1;
   const effectiveVideoMuted = Boolean(videoAudioMuted || clip.muted);
   const effectiveAudioMuted = Boolean(audioTrackMuted || clip.muted);
   const videoVol: number | ((f: number) => number) = effectiveVideoMuted
     ? 0
     : (f: number) => computeAudioVolume(f, clip, fps) * (audioGainScale ? audioGainScale(f) : 1);
+  const lutMatrix = Array.isArray(clip.props.lutMatrix) ? (clip.props.lutMatrix as number[]) : undefined;
+  const colorLook = clip.props.colorLook;
+  const colorLookIntensity = Number(clip.props.colorLookIntensity ?? 100);
+  const presetId = String(clip.props.presetId || '');
 
-  if (getPreset(String(clip.props.presetId || ''))) {
+  // Non-destructive Adjustment Layer: render directly without a stacking-context-breaking wrapper so backdropFilter grades all underlying tracks!
+  if (presetId === 'adjustment-layer' || clip.props.template === 'adjustment') {
+    return (
+      <ClipMaskWrapper clipId={clip.id} props={clip.props} borderRadius={borderRadius}>
+        <AdjustmentLayerRenderer frame={frame} fps={fps} props={clip.props} standalone={false} />
+      </ClipMaskWrapper>
+    );
+  }
+
+  if (getPreset(presetId)) {
     const px = Number(clip.props.x || 0);
     const py = Number(clip.props.y || 0);
     const pScale = clip.props.scale !== undefined ? Number(clip.props.scale) : 1;
@@ -732,7 +808,17 @@ function Content({
           filter: filterCss,
         }}
       >
-        <PresetContent clip={clip} project={project} mediaOrigin={mediaOrigin} videoVolume={videoVol} />
+        <ClipMaskWrapper clipId={clip.id} props={clip.props} borderRadius={borderRadius}>
+          <ColorGradeSvgFilter
+            clipId={clip.id}
+            colorLook={colorLook}
+            colorLookIntensity={colorLookIntensity}
+            lutMatrix={lutMatrix}
+          >
+            <PresetContent clip={clip} project={project} mediaOrigin={mediaOrigin} videoVolume={videoVol} />
+          </ColorGradeSvgFilter>
+          <VisualEffectsOverlay frame={frame} fps={fps} props={clip.props} />
+        </ClipMaskWrapper>
       </AbsoluteFill>
     );
   }
@@ -741,54 +827,119 @@ function Content({
   if (linkedAsset?.kind === 'model-3d') {
     const modelSrc = mediaUrl(mediaOrigin, linkedAsset.id);
     return (
-      <SpatialStage
-        modelUrl={modelSrc}
-        modelFilename={linkedAsset.name || linkedAsset.path}
-        title={String(clip.props.text || clip.name)}
-        subtitle={String(clip.props.subtitle || (linkedAsset.subkind === 'splat-3d' ? '3DGS 空间世界' : '三维模型舞台'))}
-        explode={Number(clip.props.explode ?? 0)}
-        speed={Number(clip.props.speed ?? 1)}
-        cameraPreset={String(clip.props.cameraPreset || 'orbit')}
-        cameraLens={Number(clip.props.cameraLens ?? 35)}
-        cameraYaw={Number(clip.props.cameraYaw ?? 0)}
-        cameraPitch={Number(clip.props.cameraPitch ?? 0)}
-        cameraDistance={Number(clip.props.cameraDistance ?? 1)}
-        cameraPanX={Number(clip.props.cameraPanX ?? 0)}
-        cameraPanY={Number(clip.props.cameraPanY ?? 0)}
-        lightingPreset={String(clip.props.lightingPreset || 'studio')}
-        lookPreset={String(clip.props.lookPreset || 'cinema')}
-        renderPass={String(clip.props.renderPass || 'beauty')}
-        particles3D={String(clip.props.particles3D || 'none')}
-        dofStrength={Number(clip.props.dofStrength ?? 16)}
-        bloomStrength={Number(clip.props.bloomStrength ?? 20)}
-        animationIndex={Number(clip.props.animationIndex ?? 0)}
-        animateExplode={Boolean(clip.props.animateExplode ?? false)}
-        showHud={Boolean(clip.props.showHud ?? false)}
-        focusLabel={String(clip.props.focusLabel || linkedAsset.name)}
-        accent={String(clip.props.accent || projectStyle?.primaryColor || '#3b82f6')}
-        secondary={String(clip.props.secondary || projectStyle?.secondaryColor || '#14b8a6')}
-        surface={String(clip.props.surface || (projectStyle && isLightHex(projectStyle.backgroundColor) ? 'light' : 'dark'))}
-      />
+      <ClipMaskWrapper clipId={clip.id} props={clip.props} borderRadius={borderRadius}>
+        <ColorGradeSvgFilter
+          clipId={clip.id}
+          colorLook={colorLook}
+          colorLookIntensity={colorLookIntensity}
+          lutMatrix={lutMatrix}
+        >
+          <SpatialStage
+            modelUrl={modelSrc}
+            modelFilename={linkedAsset.name || linkedAsset.path}
+            title={String(clip.props.text || clip.name)}
+            subtitle={String(clip.props.subtitle || (linkedAsset.subkind === 'splat-3d' ? '3DGS 空间世界' : '三维模型舞台'))}
+            explode={Number(clip.props.explode ?? 0)}
+            speed={Number(clip.props.speed ?? 1)}
+            cameraPreset={String(clip.props.cameraPreset || 'orbit')}
+            cameraLens={Number(clip.props.cameraLens ?? 35)}
+            cameraYaw={Number(clip.props.cameraYaw ?? 0)}
+            cameraPitch={Number(clip.props.cameraPitch ?? 0)}
+            cameraDistance={Number(clip.props.cameraDistance ?? 1)}
+            cameraPanX={Number(clip.props.cameraPanX ?? 0)}
+            cameraPanY={Number(clip.props.cameraPanY ?? 0)}
+            lightingPreset={String(clip.props.lightingPreset || 'studio')}
+            lookPreset={String(clip.props.lookPreset || 'cinema')}
+            renderPass={String(clip.props.renderPass || 'beauty')}
+            particles3D={String(clip.props.particles3D || 'none')}
+            dofStrength={Number(clip.props.dofStrength ?? 16)}
+            bloomStrength={Number(clip.props.bloomStrength ?? 20)}
+            animationIndex={Number(clip.props.animationIndex ?? 0)}
+            animateExplode={Boolean(clip.props.animateExplode ?? false)}
+            showHud={Boolean(clip.props.showHud ?? false)}
+            focusLabel={String(clip.props.focusLabel || linkedAsset.name)}
+            accent={String(clip.props.accent || projectStyle?.primaryColor || '#3b82f6')}
+            secondary={String(clip.props.secondary || projectStyle?.secondaryColor || '#14b8a6')}
+            surface={String(clip.props.surface || (projectStyle && isLightHex(projectStyle.backgroundColor) ? 'light' : 'dark'))}
+          />
+        </ColorGradeSvgFilter>
+        <VisualEffectsOverlay frame={frame} fps={fps} props={clip.props} />
+      </ClipMaskWrapper>
     );
   }
   if (clip.kind === 'title' || clip.kind === 'caption') {
-    return <Title clip={clip} project={project} paused={paused} isSelected={isSelected} />;
+    return (
+      <ClipMaskWrapper clipId={clip.id} props={clip.props} borderRadius={borderRadius}>
+        <Title clip={clip} project={project} paused={paused} isSelected={isSelected} />
+      </ClipMaskWrapper>
+    );
   }
-  if (clip.kind === 'shape') return <Background clip={clip} project={project} />;
+  if (clip.kind === 'shape') {
+    if (typeof clip.props.stickerId === 'string' && clip.props.stickerId) {
+      const sx = Number(clip.props.x || 0);
+      const sy = Number(clip.props.y || 0);
+      const sScale = clip.props.scale !== undefined ? Number(clip.props.scale) : 1;
+      const sOpacity = clip.props.opacity !== undefined ? Number(clip.props.opacity) : 1;
+      const hasXform = sx !== 0 || sy !== 0 || sScale !== 1 || rotation !== 0;
+      return (
+        <AbsoluteFill
+          style={{
+            transformOrigin: 'center center',
+            transform: hasXform ? `translate(${sx}px, ${sy}px) rotate(${rotation}deg) scale(${sScale})` : undefined,
+            opacity: sOpacity,
+            filter: filterCss,
+          }}
+        >
+          <StickerOverlayRenderer
+            stickerId={clip.props.stickerId}
+            width={width}
+            height={height}
+            frame={frame}
+            fps={fps}
+            duration={clip.duration}
+            props={clip.props}
+          />
+        </AbsoluteFill>
+      );
+    }
+    return (
+      <ClipMaskWrapper clipId={clip.id} props={clip.props} borderRadius={borderRadius}>
+        <ColorGradeSvgFilter
+          clipId={clip.id}
+          colorLook={colorLook}
+          colorLookIntensity={colorLookIntensity}
+          lutMatrix={lutMatrix}
+        >
+          <Background clip={clip} project={project} />
+        </ColorGradeSvgFilter>
+        <VisualEffectsOverlay frame={frame} fps={fps} props={clip.props} />
+      </ClipMaskWrapper>
+    );
+  }
   if (clip.kind === 'code') {
     const c = project.components.find((c) => c.id === clip.componentId);
     if (!c) return null;
     return (
-      <ClipErrorBoundary resetKey={`${c.hash}:${clip.id}`} clipName={clip.name || c.name}>
-        <Code
-          component={c}
-          clip={clip}
-          project={project}
-          mediaOrigin={mediaOrigin}
-          rotation={rotation}
-          filterCss={filterCss}
-        />
-      </ClipErrorBoundary>
+      <ClipMaskWrapper clipId={clip.id} props={clip.props} borderRadius={borderRadius}>
+        <ColorGradeSvgFilter
+          clipId={clip.id}
+          colorLook={colorLook}
+          colorLookIntensity={colorLookIntensity}
+          lutMatrix={lutMatrix}
+        >
+          <ClipErrorBoundary resetKey={`${c.hash}:${clip.id}`} clipName={clip.name || c.name}>
+            <Code
+              component={c}
+              clip={clip}
+              project={project}
+              mediaOrigin={mediaOrigin}
+              rotation={rotation}
+              filterCss={filterCss}
+            />
+          </ClipErrorBoundary>
+        </ColorGradeSvgFilter>
+        <VisualEffectsOverlay frame={frame} fps={fps} props={clip.props} />
+      </ClipMaskWrapper>
     );
   }
   const src = mediaUrl(mediaOrigin, clip.assetId!);
@@ -798,6 +949,7 @@ function Content({
       <Html5Audio
         src={src}
         startFrom={clip.sourceIn}
+        playbackRate={playbackRate !== 1 ? playbackRate : undefined}
         volume={(f) => computeAudioVolume(f, clip, fps) * (audioGainScale ? audioGainScale(f) : 1)}
       />
     );
@@ -829,34 +981,83 @@ function Content({
     opacity: Number(clip.props.opacity ?? 1),
     filter: filterCss,
   };
+
+  const rawFreeze: unknown = clip.props.freezeFrame;
+  const hasFreeze =
+    clip.kind === 'video' &&
+    rawFreeze !== undefined &&
+    rawFreeze !== null &&
+    rawFreeze !== '' &&
+    Number.isFinite(Number(rawFreeze));
+  const freezeSrcFrame = hasFreeze ? Math.max(0, Math.round(Number(rawFreeze))) : 0;
+
+  let mediaNode: React.ReactNode;
+  if (clip.kind === 'image') {
+    mediaNode = <Img src={src} style={mediaStyle} />;
+  } else if (hasFreeze) {
+    mediaNode = (
+      <Freeze frame={0}>
+        {getRemotionEnvironment().isRendering ? (
+          <OffthreadVideo src={src} startFrom={freezeSrcFrame} volume={0} muted style={mediaStyle} />
+        ) : (
+          <Html5Video src={src} startFrom={freezeSrcFrame} volume={0} muted style={mediaStyle} />
+        )}
+      </Freeze>
+    );
+  } else if (getRemotionEnvironment().isRendering) {
+    mediaNode = (
+      <OffthreadVideo
+        src={src}
+        startFrom={clip.sourceIn}
+        playbackRate={playbackRate !== 1 ? playbackRate : undefined}
+        volume={videoVol}
+        style={mediaStyle}
+      />
+    );
+  } else {
+    mediaNode = (
+      <Html5Video
+        src={src}
+        startFrom={clip.sourceIn}
+        playbackRate={playbackRate !== 1 ? playbackRate : undefined}
+        volume={videoVol}
+        style={mediaStyle}
+      />
+    );
+  }
+
   return (
     <AbsoluteFill style={{ overflow: 'hidden' }}>
       <div data-clip-box={clip.id} style={boxStyle}>
-        {clip.kind === 'image' ? (
-          <Img src={src} style={mediaStyle} />
-        ) : getRemotionEnvironment().isRendering ? (
-          <OffthreadVideo src={src} startFrom={clip.sourceIn} volume={videoVol} style={mediaStyle} />
-        ) : (
-          <Html5Video src={src} startFrom={clip.sourceIn} volume={videoVol} style={mediaStyle} />
-        )}
-        {(filmGrain > 0 || overlayEffect !== 'none') && (
-          <CinematicFinishOverlay
-            frame={frame}
-            fps={fps}
-            filmGrain={filmGrain}
-            overlayEffect={overlayEffect}
-          />
-        )}
-        {vignette > 0 && (
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              pointerEvents: 'none',
-              background: `radial-gradient(circle, transparent ${Math.max(25, 72 - vignette * 0.45)}%, rgba(0,0,0,${Math.min(0.85, vignette / 115).toFixed(2)}) 100%)`,
-            }}
-          />
-        )}
+        <ClipMaskWrapper clipId={clip.id} props={clip.props} borderRadius={borderRadius}>
+          <ColorGradeSvgFilter
+            clipId={clip.id}
+            colorLook={colorLook}
+            colorLookIntensity={colorLookIntensity}
+            lutMatrix={lutMatrix}
+          >
+            {mediaNode}
+          </ColorGradeSvgFilter>
+          {(filmGrain > 0 || overlayEffect !== 'none') && (
+            <CinematicFinishOverlay
+              frame={frame}
+              fps={fps}
+              filmGrain={filmGrain}
+              overlayEffect={overlayEffect}
+            />
+          )}
+          <VisualEffectsOverlay frame={frame} fps={fps} props={clip.props} />
+          {vignette > 0 && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                pointerEvents: 'none',
+                background: `radial-gradient(circle, transparent ${Math.max(25, 72 - vignette * 0.45)}%, rgba(0,0,0,${Math.min(0.85, vignette / 115).toFixed(2)}) 100%)`,
+              }}
+            />
+          )}
+        </ClipMaskWrapper>
       </div>
     </AbsoluteFill>
   );
@@ -875,18 +1076,13 @@ function OutgoingTransitionEnvelope({
   const dur = Math.max(1, durationFrames);
   const raw = bounded(f / dur);
   const p = 1 - Math.pow(1 - raw, 3);
-  let style: React.CSSProperties = {};
-  if (type === 'slide-left') {
-    style = { transform: `translateX(${(-p * 100).toFixed(2)}%)` };
-  } else if (type === 'zoom-in') {
-    style = { transform: `scale(${(1 + 0.08 * p).toFixed(4)})` };
-  } else if (type === 'blur') {
-    style = { filter: `blur(${(p * 14).toFixed(2)}px)` };
-  } else if (type === 'fade') {
-    // Pro NLE Dip-to-Black: first half fades outgoing clip A smoothly to black
-    style = { opacity: raw < 0.5 ? Math.max(0, 1 - raw * 2) : 0 };
-  }
-  return <AbsoluteFill style={style}>{children}</AbsoluteFill>;
+  const res = renderTransitionStyles(type, raw, p, 'out', true);
+  return (
+    <AbsoluteFill style={{ overflow: 'hidden' }}>
+      <AbsoluteFill style={res.style}>{children}</AbsoluteFill>
+      {res.overlay}
+    </AbsoluteFill>
+  );
 }
 
 function TransitionEnvelope({
@@ -905,34 +1101,16 @@ function TransitionEnvelope({
   if (f >= dur) return <>{children}</>;
   const raw = Math.max(0, Math.min(1, f / dur));
   const p = 1 - Math.pow(1 - raw, 3);
-  let style: React.CSSProperties = {};
-  if (tr.type === 'dissolve') {
-    style = { opacity: p };
-  } else if (tr.type === 'slide-left') {
-    style = { transform: `translateX(${((1 - p) * 100).toFixed(2)}%)` };
-  } else if (tr.type === 'zoom-in') {
-    style = { transform: `scale(${(0.88 + 0.12 * p).toFixed(4)})`, opacity: p };
-  } else if (tr.type === 'blur') {
-    style = { filter: `blur(${((1 - p) * 14).toFixed(2)}px)`, opacity: p };
-  } else if (tr.type === 'wipe') {
-    style = { clipPath: `inset(0 ${((1 - p) * 100).toFixed(2)}% 0 0)` };
-  } else if (tr.type === 'fade') {
-    if (hasOutgoing) {
-      // Second half of Dip-to-Black: incoming clip B fades up from black
-      style = { opacity: raw < 0.5 ? 0 : bounded((raw - 0.5) * 2) };
-    }
-  }
+  const res = renderTransitionStyles(tr.type, raw, p, 'in', hasOutgoing);
   return (
-    <AbsoluteFill style={style}>
-      {children}
-      {tr.type === 'fade' && !hasOutgoing && (
-        <AbsoluteFill style={{ background: `rgba(0, 0, 0, ${(1 - p).toFixed(4)})`, pointerEvents: 'none' }} />
-      )}
+    <AbsoluteFill style={{ overflow: 'hidden' }}>
+      <AbsoluteFill style={res.style}>{children}</AbsoluteFill>
+      {res.overlay}
     </AbsoluteFill>
   );
 }
 
-export function Film({ project, sequenceId, mediaOrigin, paused, selectedClipId, liveOverride }: FilmProps) {
+export function Film({ project, sequenceId, mediaOrigin, fonts, paused, selectedClipId, liveOverride }: FilmProps) {
   const sequence: FilmSequence = project.sequences.find((s) => s.id === sequenceId) || project.sequences[0];
   const muted = new Set(sequence.mutedTracks || []);
   const solo = new Set(sequence.soloTracks || []);
@@ -943,8 +1121,14 @@ export function Film({ project, sequenceId, mediaOrigin, paused, selectedClipId,
     .filter((clip) => isClipTrackActive(sequence, clip))
     .sort((a, b) => getClipCompositingOrder(sequence, a) - getClipCompositingOrder(sequence, b) || a.start - b.start);
 
+  const fontFacesCss = useMemo(() => {
+    const allFonts: FontEntry[] = [...BUILT_IN_FONTS, ...(project.fonts || []), ...(fonts || [])];
+    return buildFontFacesCss(allFonts, mediaOrigin);
+  }, [project.fonts, fonts, mediaOrigin]);
+
   return (
     <AbsoluteFill style={{ background: sequence.background }}>
+      {fontFacesCss && <style data-cocraft-fonts>{fontFacesCss}</style>}
       {sortedClips.map((origClip) => {
         const clipOverride = liveOverride && liveOverride.clipId === origClip.id ? liveOverride.props : undefined;
         const clip = origClip;
@@ -972,17 +1156,29 @@ export function Film({ project, sequenceId, mediaOrigin, paused, selectedClipId,
             : undefined;
           const outAssetFrames =
             outAsset && outAsset.duration > 0 ? Math.floor(outAsset.duration * sequence.fps) : 0;
+          const outRateRaw = Number(outgoingClip.props.playbackRate ?? 1);
+          const outRate = Number.isFinite(outRateRaw) && outRateRaw > 0 ? Math.max(0.25, Math.min(4, outRateRaw)) : 1;
+          const rawOutFreeze: unknown = outgoingClip.props.freezeFrame;
+          const outFrozen =
+            rawOutFreeze !== undefined &&
+            rawOutFreeze !== null &&
+            rawOutFreeze !== '' &&
+            Number.isFinite(Number(rawOutFreeze));
+          const outConsumedFrames = Math.round(outgoingClip.duration * outRate);
           const hasTailHandle =
             outgoingClip.kind === 'video' &&
+            !outFrozen &&
             outAssetFrames > 0 &&
-            outgoingClip.sourceIn + outgoingClip.duration + trDur <= outAssetFrames;
+            outgoingClip.sourceIn + outConsumedFrames + Math.ceil(trDur * outRate) <= outAssetFrames;
           const bridgeClip: Clip =
             outgoingClip.kind === 'video'
               ? {
                   ...outgoingClip,
-                  sourceIn: hasTailHandle
-                    ? outgoingClip.sourceIn + outgoingClip.duration
-                    : Math.max(0, outgoingClip.sourceIn + outgoingClip.duration - 1),
+                  sourceIn: outFrozen
+                    ? Math.max(0, Math.round(Number(outgoingClip.props.freezeFrame)))
+                    : hasTailHandle
+                      ? outgoingClip.sourceIn + outConsumedFrames
+                      : Math.max(0, outgoingClip.sourceIn + outConsumedFrames - 1),
                   duration: trDur,
                   muted: hasTailHandle ? outgoingClip.muted : true,
                 }
@@ -1022,6 +1218,7 @@ export function Film({ project, sequenceId, mediaOrigin, paused, selectedClipId,
 
         const incomingAudioCrossfade =
           outgoingClip && trDur > 0 && clip.kind === 'video' ? (f: number) => bounded(f / trDur) : undefined;
+        const blendMode = clip.props.blendMode as React.CSSProperties['mixBlendMode'] | undefined;
 
         return (
           <React.Fragment key={clip.id}>
@@ -1039,7 +1236,7 @@ export function Film({ project, sequenceId, mediaOrigin, paused, selectedClipId,
                 style={{
                   position: 'absolute',
                   inset: 0,
-                  mixBlendMode: (clip.props.blendMode as React.CSSProperties['mixBlendMode']) || 'normal',
+                  ...(blendMode && blendMode !== 'normal' ? { mixBlendMode: blendMode } : {}),
                 }}
               >
                 <TransitionEnvelope clip={clip} hasOutgoing={Boolean(outgoingClip)}>

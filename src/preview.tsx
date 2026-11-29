@@ -124,6 +124,7 @@ function measureVisibleBoxes(container: HTMLElement | null): Record<string, Meas
 function Preview() {
   const [props, setProps] = useState<FilmProps | null>(null);
   const [paused, setPaused] = useState(true);
+  const [playbackRate, setPlaybackRate] = useState(1);
   const [recoveryEpoch, setRecoveryEpoch] = useState(0);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [liveOverride, setLiveOverride] = useState<{ clipId: string; props: Record<string, unknown> } | null>(null);
@@ -133,6 +134,9 @@ function Preview() {
   const lastSequenceId = useRef('');
   const lastBoxesJson = useRef('');
   const pausedRef = useRef(true);
+  const playbackRateRef = useRef(1);
+  const loopRangeRef = useRef<{ inFrame: number | null; outFrame: number | null; loop: boolean } | null>(null);
+  const seqRef = useRef<FilmProps['project']['sequences'][number] | null>(null);
   const mutedRef = useRef(false);
   const scrubbingRef = useRef(false);
   const skipMeasureRef = useRef(false);
@@ -140,6 +144,22 @@ function Preview() {
   const captureErrorRef = useRef('');
   const [captureEpoch, setCaptureEpoch] = useState(0);
   pausedRef.current = paused;
+  playbackRateRef.current = playbackRate;
+
+  const getActiveLoopRange = useCallback((): { inFrame: number; outFrame: number } | null => {
+    const seq = seqRef.current;
+    if (!seq) return null;
+    const maxFrame = Math.max(0, durationOf(seq) - 1);
+    const explicit = loopRangeRef.current;
+    const rawIn = explicit ? explicit.inFrame : seq.inFrame ?? null;
+    const rawOut = explicit ? explicit.outFrame : seq.outFrame ?? null;
+    const loopOn = explicit ? explicit.loop : rawIn !== null || rawOut !== null;
+    if (!loopOn || (rawIn === null && rawOut === null)) return null;
+    const start = Math.max(0, Math.min(maxFrame, Math.round(rawIn ?? 0)));
+    const end = Math.max(0, Math.min(maxFrame, Math.round(rawOut ?? maxFrame)));
+    if (end <= start) return null;
+    return { inFrame: start, outFrame: end };
+  }, []);
 
   useEffect(() => {
     if (!isCaptureMode) return;
@@ -246,13 +266,24 @@ function Preview() {
         scrubbingRef.current = false;
         skipMeasureRef.current = false;
         setLiveOverride(null);
-        setProps(msg.props);
+        const nextProps: FilmProps =
+          msg.props && msg.fonts !== undefined ? { ...msg.props, fonts: msg.fonts } : msg.props;
+        setProps(nextProps);
         scheduleMeasure();
       }
       if (msg.type === 'play') {
         scrubbingRef.current = false;
         setPaused(false);
         setLiveOverride(null);
+        const loopRange = getActiveLoopRange();
+        if (loopRange && ref.current) {
+          const cur = ref.current.getCurrentFrame();
+          if (playbackRateRef.current > 0 && (cur < loopRange.inFrame || cur >= loopRange.outFrame)) {
+            ref.current.seekTo(loopRange.inFrame);
+          } else if (playbackRateRef.current < 0 && (cur <= loopRange.inFrame || cur > loopRange.outFrame)) {
+            ref.current.seekTo(loopRange.outFrame);
+          }
+        }
         ref.current?.play();
       }
       if (msg.type === 'pause') {
@@ -260,6 +291,44 @@ function Preview() {
         setPaused(true);
         ref.current?.pause();
         scheduleMeasure();
+      }
+      if (msg.type === 'setPlaybackRate' || msg.type === 'playbackRate') {
+        const rawRate = Number(msg.playbackRate ?? msg.rate ?? 1);
+        if (!Number.isFinite(rawRate) || rawRate === 0) {
+          scrubbingRef.current = false;
+          setPaused(true);
+          ref.current?.pause();
+          setPlaybackRate(1);
+          playbackRateRef.current = 1;
+          notify('rate', { playbackRate: 1, paused: true });
+        } else {
+          const clamped = Math.max(-10, Math.min(10, rawRate));
+          playbackRateRef.current = clamped;
+          setPlaybackRate(clamped);
+          notify('rate', { playbackRate: clamped });
+          if (msg.autoPlay) {
+            scrubbingRef.current = false;
+            setPaused(false);
+            setLiveOverride(null);
+            ref.current?.play();
+          }
+        }
+      }
+      if (msg.type === 'setLoopRange' || msg.type === 'loopRange') {
+        const inF =
+          typeof msg.inFrame === 'number' && Number.isFinite(msg.inFrame)
+            ? Math.max(0, Math.round(msg.inFrame))
+            : null;
+        const outF =
+          typeof msg.outFrame === 'number' && Number.isFinite(msg.outFrame)
+            ? Math.max(0, Math.round(msg.outFrame))
+            : null;
+        if (msg.clear || (inF === null && outF === null && msg.loop === false)) {
+          loopRangeRef.current = null;
+        } else {
+          const loop = msg.loop !== undefined ? Boolean(msg.loop) : inF !== null || outF !== null;
+          loopRangeRef.current = { inFrame: inF, outFrame: outF, loop };
+        }
       }
       if (msg.type === 'seek') {
         scrubbingRef.current = Boolean(msg.scrubbing);
@@ -314,8 +383,9 @@ function Preview() {
       const mod = e.metaKey || e.ctrlKey;
       const forward =
         mod ||
-        ['Space', 'ArrowLeft', 'ArrowRight', 'Backspace', 'Delete', 'Escape'].includes(e.code) ||
-        ['l', 't', 'v', 'b'].includes(e.key.toLowerCase());
+        e.altKey ||
+        ['Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Backspace', 'Delete', 'Escape'].includes(e.code) ||
+        ['j', 'k', 'l', 'i', 'o', 'm', 'q', 'w', 'f', 't', 'v', 'b'].includes(e.key.toLowerCase());
       if (forward) {
         e.preventDefault();
         notify('hotkey', {
@@ -324,6 +394,7 @@ function Preview() {
           shiftKey: e.shiftKey,
           metaKey: e.metaKey,
           ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
         });
       }
     };
@@ -352,11 +423,12 @@ function Preview() {
         privatePort = null;
       }
     };
-  }, [scheduleMeasure]);
+  }, [scheduleMeasure, getActiveLoopRange]);
 
   const s = props
     ? props.project.sequences.find((seq) => seq.id === props.sequenceId) || props.project.sequences[0]
     : null;
+  seqRef.current = s;
 
   useEffect(() => {
     if (!paused || !s) return;
@@ -370,7 +442,23 @@ function Preview() {
     if (!player || !s) return;
     const frame = (e: any) => {
       if (scrubbingRef.current) return;
-      notify('frame', { frame: e.detail.frame, playing: !pausedRef.current });
+      const curFrame = e.detail.frame;
+      if (!pausedRef.current) {
+        const loopRange = getActiveLoopRange();
+        if (loopRange) {
+          if (playbackRateRef.current > 0 && curFrame >= loopRange.outFrame) {
+            player.seekTo(loopRange.inFrame);
+            notify('frame', { frame: loopRange.inFrame, playing: true });
+            return;
+          }
+          if (playbackRateRef.current < 0 && curFrame <= loopRange.inFrame) {
+            player.seekTo(loopRange.outFrame);
+            notify('frame', { frame: loopRange.outFrame, playing: true });
+            return;
+          }
+        }
+      }
+      notify('frame', { frame: curFrame, playing: !pausedRef.current });
       if (pausedRef.current) scheduleMeasure();
     };
     const play = () => {
@@ -386,6 +474,14 @@ function Preview() {
       scheduleMeasure();
     };
     const end = () => {
+      const loopRange = getActiveLoopRange();
+      if (loopRange && !scrubbingRef.current) {
+        const target = playbackRateRef.current < 0 ? loopRange.outFrame : loopRange.inFrame;
+        player.seekTo(target);
+        player.play();
+        notify('frame', { frame: target, playing: true });
+        return;
+      }
       scrubbingRef.current = false;
       setPaused(true);
       notify('ended');
@@ -401,7 +497,7 @@ function Preview() {
       player.removeEventListener('pause', pause);
       player.removeEventListener('ended', end);
     };
-  }, [s?.id, recoveryEpoch, scheduleMeasure]);
+  }, [s?.id, recoveryEpoch, scheduleMeasure, getActiveLoopRange]);
 
   useEffect(() => {
     const player = ref.current;
@@ -457,6 +553,7 @@ function Preview() {
           compositionHeight={s.height}
           fps={s.fps}
           durationInFrames={durationOf(s)}
+          playbackRate={playbackRate}
           style={{ width: '100%', height: '100vh' }}
           controls={false}
           clickToPlay={false}

@@ -7,8 +7,9 @@ import type { Asset, EditOperation, StockVideo } from '../../src/core/types';
 import { compileComponent } from '../code';
 import { downloadToFile } from '../generation';
 import { importMedia } from '../media';
-import { exportMaterialPack, importMaterialPack } from '../packs';
+import { importMaterialPack, exportMaterialPack } from '../packs';
 import { addStudioAsset } from '../studio-media';
+import { importFontFile } from '../fonts';
 import type { IpcHandlerMap } from './types';
 
 export const mediaVaultIpcHandlers: IpcHandlerMap = {
@@ -365,4 +366,49 @@ export const mediaVaultIpcHandlers: IpcHandlerMap = {
   },
   'vault.remove': (arg, ctx) => ctx.globalVault.removeGlobal(String(arg.id)),
   'vault.removeGlobal': (arg, ctx) => ctx.globalVault.removeGlobal(String(arg.id)),
+  'fonts.list': (_arg, ctx) => ctx.listFonts(),
+  'fonts.import': async (arg, ctx) => {
+    let filePath: string | undefined = typeof arg.path === 'string' && arg.path.trim() ? arg.path.trim() : undefined;
+    if (!filePath) {
+      const picked = await dialog.showOpenDialog(ctx.getWin(), {
+        title: '导入字体文件 (.ttf / .otf / .woff2 / .woff)',
+        properties: ['openFile'],
+        filters: [{ name: '字体文件', extensions: ['ttf', 'otf', 'woff2', 'woff'] }],
+      });
+      if (picked.canceled || !picked.filePaths[0]) return null;
+      filePath = picked.filePaths[0];
+    }
+    const scope: 'user' | 'project' = arg.scope === 'user' ? 'user' : 'project';
+    const target = ctx.getStore();
+    const destDir = scope === 'user' ? ctx.userFontsDir : join(target.path, 'assets', 'fonts');
+    const entry = await importFontFile(filePath, destDir, scope);
+    if (scope === 'project') {
+      const p = await target.project();
+      const existing = (p.fonts || []).filter((f) => f.family !== entry.family && f.id !== entry.id);
+      const envelope = await target.edit({
+        baseRevision: p.revision,
+        name: `导入字体「${entry.name}」`,
+        operations: [{ type: 'updateProject', changes: { fonts: [...existing, entry] } }],
+      });
+      await ctx.changed(target, envelope);
+    }
+    const fonts = await ctx.listFonts();
+    return { font: entry, fonts };
+  },
+  'lut.import': async (arg, ctx) => {
+    let filePath: string | undefined = typeof arg.path === 'string' && arg.path.trim() ? arg.path.trim() : undefined;
+    if (!filePath) {
+      const picked = await dialog.showOpenDialog(ctx.getWin(), {
+        title: '导入 3D LUT 调色文件 (.cube)',
+        properties: ['openFile'],
+        filters: [{ name: '3D LUT (.cube)', extensions: ['cube'] }],
+      });
+      if (picked.canceled || !picked.filePaths[0]) return null;
+      filePath = picked.filePaths[0];
+    }
+    const content = await readFile(filePath, 'utf8');
+    if (content.length > 8 * 1024 * 1024) throw new Error('LUT 文件超过 8MB 上限');
+    const fileName = filePath.split(/[\\/]/).pop() || 'custom.cube';
+    return { fileName, content };
+  },
 };

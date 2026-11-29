@@ -79,7 +79,19 @@ port.on('message', async ({ data }: any) => {
         imageFormat: 'png',
         scale: data.scale || 0.5,
       });
-    } else
+    } else {
+      let frameRange: [number, number] | undefined;
+      if (
+        Array.isArray(data.frameRange) &&
+        data.frameRange.length === 2 &&
+        Number.isFinite(Number(data.frameRange[0])) &&
+        Number.isFinite(Number(data.frameRange[1]))
+      ) {
+        const maxFrame = Math.max(0, composition.durationInFrames - 1);
+        const start = Math.max(0, Math.min(maxFrame, Math.round(Number(data.frameRange[0]))));
+        const end = Math.max(start, Math.min(maxFrame, Math.round(Number(data.frameRange[1]))));
+        frameRange = [start, end];
+      }
       await renderMedia({
         composition,
         serveUrl,
@@ -95,6 +107,7 @@ port.on('message', async ({ data }: any) => {
         concurrency: 2,
         cancelSignal,
         overwrite: false,
+        ...(frameRange ? { frameRange } : {}),
         onProgress: (p) =>
           send({
             type: 'progress',
@@ -102,6 +115,7 @@ port.on('message', async ({ data }: any) => {
             stage: p.progress < 0.9 ? '渲染画面与声音' : '封装 MP4',
           }),
       });
+    }
     try {
       await link(temporary, data.output);
       await unlink(temporary);

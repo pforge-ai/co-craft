@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { AudioLines, Captions, Eye, ImagePlus, Video, ArrowUpRight, SlidersHorizontal, X } from 'lucide-react';
 import type { Asset, GenerationCanvasMeta, GenerationTarget, Job, ModelUse, Project, Settings } from '../core/types';
 import { modelInputCapabilities, recommendModelForInputs } from '../core/models';
+import { buildIndexedPromptRefs, is3DPrevisAsset } from '../core/promptRefs';
+import { PromptMentionBox } from './PromptMentionBox';
 import { Modal, Spinner } from './ui';
 
 type Use = Exclude<ModelUse, 'agent'>;
@@ -20,6 +22,8 @@ export interface GenerationDraft {
   assetId?: string;
   referenceAssetId?: string;
   referenceAssetIds?: string[];
+  referenceVideoAssetIds?: string[];
+  referenceAudioAssetIds?: string[];
   lastFrameAssetId?: string;
   size?: string;
   resolution?: string;
@@ -52,25 +56,40 @@ function getDraftRefs(draft: GenerationDraft): string[] {
   return draft.referenceAssetId ? [draft.referenceAssetId] : [];
 }
 
-export function GenerationDialog({ project, settings, initial, onClose, onConfigure, onStarted }: Props) {
-  const [draft, setDraft] = useState<GenerationDraft>(() => ({
+function normalizeInitialDraft(initial: GenerationDraft): GenerationDraft {
+  const refVideos =
+    initial.referenceVideoAssetIds?.length
+      ? initial.referenceVideoAssetIds
+      : initial.canvas?.referenceVideoAssetIds?.length
+        ? initial.canvas.referenceVideoAssetIds
+        : undefined;
+  const refAudios =
+    initial.referenceAudioAssetIds?.length
+      ? initial.referenceAudioAssetIds
+      : initial.canvas?.referenceAudioAssetIds?.length
+        ? initial.canvas.referenceAudioAssetIds
+        : undefined;
+  return {
     ...initial,
     ...(initial.referenceAssetId && !initial.referenceAssetIds?.length
       ? { referenceAssetIds: [initial.referenceAssetId] }
       : {}),
-  }));
+    ...(refVideos ? { referenceVideoAssetIds: refVideos } : {}),
+    ...(refAudios ? { referenceAudioAssetIds: refAudios } : {}),
+    ...(refVideos?.length || refAudios?.length ? { lastFrameAssetId: undefined } : {}),
+  };
+}
+
+export function GenerationDialog({ project, settings, initial, onClose, onConfigure, onStarted }: Props) {
+  const [draft, setDraft] = useState<GenerationDraft>(() => normalizeInitialDraft(initial));
   const [history, setHistory] = useState<Partial<Record<Use, GenerationDraft>>>({});
   React.useEffect(() => {
-    setDraft({
-      ...initial,
-      ...(initial.referenceAssetId && !initial.referenceAssetIds?.length
-        ? { referenceAssetIds: [initial.referenceAssetId] }
-        : {}),
-    });
+    setDraft(normalizeInitialDraft(initial));
   }, [initial]);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [insertRequest, setInsertRequest] = useState<{ token: string; seq: number } | null>(null);
 
   const update = (part: Partial<GenerationDraft>) => {
     setDraft((d) => ({ ...d, ...part }));
@@ -85,13 +104,42 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
     });
   };
 
+  const setRefVideos = (nextIds: string[]) => {
+    const clean = Array.from(new Set(nextIds.filter(Boolean)));
+    update({
+      referenceVideoAssetIds: clean.length ? clean : undefined,
+      ...(clean.length ? { lastFrameAssetId: undefined } : {}),
+    });
+  };
+
+  const setRefAudios = (nextIds: string[]) => {
+    const clean = Array.from(new Set(nextIds.filter(Boolean)));
+    update({
+      referenceAudioAssetIds: clean.length ? clean : undefined,
+      ...(clean.length ? { lastFrameAssetId: undefined } : {}),
+    });
+  };
+
+  const insertRefToken = (token: string) => {
+    const normalized = token.startsWith('@') ? token : `@${token}`;
+    setInsertRequest((prev) => ({ token: normalized, seq: (prev?.seq || 0) + 1 }));
+  };
+
   const mode = modes.find((m) => m.id === draft.use)!;
   const models = settings.models.filter((m) => m.capabilities.includes(draft.use));
-  const draftRefsCount = getDraftRefs(draft).length;
+  const imageAssets = project.assets.filter((a) => a.kind === 'image');
+  const videoAssets = project.assets.filter((a) => a.kind === 'video');
+  const audioAssets = project.assets.filter((a) => a.kind === 'audio');
+  const refs = getDraftRefs(draft).filter((id) => imageAssets.some((a) => a.id === id));
+  const refVideos = (draft.referenceVideoAssetIds || []).filter((id) => videoAssets.some((a) => a.id === id));
+  const refAudios = (draft.referenceAudioAssetIds || []).filter((id) => audioAssets.some((a) => a.id === id));
+  const hasMixedMediaRefsSelected = draft.use === 'video' && (refVideos.length > 0 || refAudios.length > 0);
   const defaultModel = recommendModelForInputs(settings, draft.use, {
     projectDefaults: project.modelDefaults,
-    refCount: draftRefsCount,
-    hasLastFrame: Boolean(draft.lastFrameAssetId),
+    refCount: refs.length,
+    refVideoCount: draft.use === 'video' ? refVideos.length : 0,
+    refAudioCount: draft.use === 'video' ? refAudios.length : 0,
+    hasLastFrame: Boolean(draft.lastFrameAssetId && !hasMixedMediaRefsSelected),
     transparentBg: draft.background === 'transparent',
   });
   const model = (draft.modelId ? models.find((m) => m.id === draft.modelId) : undefined) || defaultModel;
@@ -99,14 +147,19 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
   const connected = provider && (provider.hasApiKey || !provider.requiresKey);
   const isAnalysis = draft.use === 'vision' || draft.use === 'transcription';
   const sourceAssets = project.assets.filter((a) => accepts(draft.use, a));
-  const imageAssets = project.assets.filter((a) => a.kind === 'image');
   const assetId = sourceAssets.some((a) => a.id === draft.assetId) ? draft.assetId : sourceAssets[0]?.id;
   const caps = modelInputCapabilities(model);
-  const refs = getDraftRefs(draft).filter((id) => imageAssets.some((a) => a.id === id));
   const lastFrameId =
-    draft.lastFrameAssetId && imageAssets.some((a) => a.id === draft.lastFrameAssetId)
+    !hasMixedMediaRefsSelected && draft.lastFrameAssetId && imageAssets.some((a) => a.id === draft.lastFrameAssetId)
       ? draft.lastFrameAssetId
       : '';
+  const supportsOmniRefs =
+    draft.use === 'video' &&
+    Boolean(
+      caps.supportsMixedMediaRefs || (caps.maxReferenceVideos ?? 0) > 0 || (caps.maxReferenceAudios ?? 0) > 0,
+    );
+  const totalSelectedRefs = refs.length + refVideos.length + refAudios.length;
+  const totalRefLimit = caps.maxTotalReferences ?? Infinity;
   const defaultAudio = Boolean(model?.parameters.generate_audio ?? model?.parameters.audio);
   const audioChecked = draft.generateAudio !== undefined ? draft.generateAudio : defaultAudio;
   const transparentChecked =
@@ -120,8 +173,19 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
     setError('');
     try {
       const effectiveRefs = caps.maxReferences > 0 ? refs.slice(0, caps.maxReferences) : [];
+      const effectiveRefVideos =
+        draft.use === 'video' && (caps.maxReferenceVideos ?? 0) > 0
+          ? refVideos.slice(0, caps.maxReferenceVideos)
+          : [];
+      const effectiveRefAudios =
+        draft.use === 'video' && (caps.maxReferenceAudios ?? 0) > 0
+          ? refAudios.slice(0, caps.maxReferenceAudios)
+          : [];
+      const hasEffectiveMixedMedia = effectiveRefVideos.length > 0 || effectiveRefAudios.length > 0;
       const effectiveLastFrame =
-        draft.use === 'video' && caps.supportsLastFrame && effectiveRefs.length > 0 ? lastFrameId || undefined : undefined;
+        draft.use === 'video' && caps.supportsLastFrame && effectiveRefs.length > 0 && !hasEffectiveMixedMedia
+          ? lastFrameId || undefined
+          : undefined;
       const job = await window.cocraft.call<Job>('generation.start', {
         use: draft.use,
         modelId: model.id,
@@ -129,6 +193,8 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
         assetId: isAnalysis ? assetId : undefined,
         referenceAssetId: effectiveRefs[0],
         referenceAssetIds: effectiveRefs.length ? effectiveRefs : undefined,
+        referenceVideoAssetIds: effectiveRefVideos.length ? effectiveRefVideos : undefined,
+        referenceAudioAssetIds: effectiveRefAudios.length ? effectiveRefAudios : undefined,
         lastFrameAssetId: effectiveLastFrame,
         size: caps.supportsSizeInput ? draft.size || undefined : undefined,
         resolution: caps.supportsResolution ? draft.resolution || undefined : undefined,
@@ -145,10 +211,16 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
         language: draft.use === 'transcription' ? draft.language || undefined : undefined,
         target: draft.use === 'image' || draft.use === 'video' ? draft.target : undefined,
         canvas:
-          draft.canvas || effectiveRefs.length || effectiveLastFrame
+          draft.canvas ||
+          effectiveRefs.length ||
+          effectiveRefVideos.length ||
+          effectiveRefAudios.length ||
+          effectiveLastFrame
             ? {
                 ...(draft.canvas || {}),
                 ...(effectiveRefs.length ? { referenceAssetIds: effectiveRefs } : {}),
+                ...(effectiveRefVideos.length ? { referenceVideoAssetIds: effectiveRefVideos } : {}),
+                ...(effectiveRefAudios.length ? { referenceAudioAssetIds: effectiveRefAudios } : {}),
                 ...(effectiveLastFrame ? { lastFrameAssetId: effectiveLastFrame } : {}),
                 promptPreview: (draft.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 120),
                 use: draft.use,
@@ -186,6 +258,8 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
                     m.id === 'image' || m.id === 'video' ? draft.referenceAssetId : undefined,
                   referenceAssetIds:
                     m.id === 'image' || m.id === 'video' ? draft.referenceAssetIds : undefined,
+                  referenceVideoAssetIds: m.id === 'video' ? draft.referenceVideoAssetIds : undefined,
+                  referenceAudioAssetIds: m.id === 'video' ? draft.referenceAudioAssetIds : undefined,
                   lastFrameAssetId: m.id === 'video' ? draft.lastFrameAssetId : undefined,
                   target: m.id === 'image' || m.id === 'video' ? draft.target : undefined,
                   canvas: draft.canvas,
@@ -268,18 +342,64 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
           )}
 
           {draft.use !== 'transcription' && (
-            <label className="field">
+            <div className="field">
               <span>
                 {draft.use === 'speech' ? '配音文稿' : draft.use === 'vision' ? '分析要求' : '画面描述'}
               </span>
-              <textarea
-                aria-label={mode.prompt}
-                rows={3}
-                placeholder={mode.prompt}
-                value={draft.prompt || ''}
-                onChange={(e) => update({ prompt: e.target.value })}
-              />
-            </label>
+              {draft.use === 'image' || draft.use === 'video' ? (
+                <PromptMentionBox
+                  use={draft.use}
+                  value={draft.prompt || ''}
+                  onChange={(next) => update({ prompt: next })}
+                  refs={buildIndexedPromptRefs([
+                    ...refs.map((id) => {
+                      const a = imageAssets.find((x) => x.id === id);
+                      return { kind: 'image' as const, label: a?.name || id, assetId: id };
+                    }),
+                    ...(draft.use === 'video' && draft.lastFrameAssetId && !hasMixedMediaRefsSelected
+                      ? [
+                          {
+                            kind: 'image' as const,
+                            label: imageAssets.find((x) => x.id === draft.lastFrameAssetId)?.name || '尾帧',
+                            slot: 'last-frame' as const,
+                            assetId: draft.lastFrameAssetId,
+                          },
+                        ]
+                      : []),
+                    ...(draft.use === 'video'
+                      ? refVideos.map((id) => {
+                          const a = videoAssets.find((x) => x.id === id);
+                          return {
+                            kind: 'video' as const,
+                            label: a?.name || id,
+                            assetId: id,
+                            is3DPrevis: is3DPrevisAsset(a),
+                          };
+                        })
+                      : []),
+                    ...(draft.use === 'video'
+                      ? refAudios.map((id) => {
+                          const a = audioAssets.find((x) => x.id === id);
+                          return { kind: 'audio' as const, label: a?.name || id, assetId: id };
+                        })
+                      : []),
+                  ])}
+                  hasLastFrame={Boolean(draft.use === 'video' && draft.lastFrameAssetId && !hasMixedMediaRefsSelected)}
+                  rows={3}
+                  ariaLabel={mode.prompt}
+                  placeholder={mode.prompt}
+                  insertRequest={insertRequest}
+                />
+              ) : (
+                <textarea
+                  aria-label={mode.prompt}
+                  rows={3}
+                  placeholder={mode.prompt}
+                  value={draft.prompt || ''}
+                  onChange={(e) => update({ prompt: e.target.value })}
+                />
+              )}
+            </div>
           )}
 
           {(draft.use === 'image' || draft.use === 'video') && (
@@ -391,49 +511,55 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
               {/* Option B: Video First/Last Frame & Multi-Reference Picker */}
               {draft.use === 'video' && caps.supportsLastFrame && caps.maxReferences > 0 && (
                 <div className="generation-media-refs">
-                  <div className="generation-options">
-                    <label className="field">
-                      <span>首帧图{caps.requiresReference ? '（必填）' : '（可选）'}</span>
-                      <select
-                        aria-label="首帧参考图"
-                        value={refs[0] || ''}
-                        onChange={(e) => {
-                          const nextFirst = e.target.value;
-                          if (!nextFirst) {
-                            setRefs(refs.slice(1));
-                            if (lastFrameId) update({ lastFrameAssetId: undefined });
-                          } else {
-                            setRefs([nextFirst, ...refs.slice(1).filter((id) => id !== nextFirst)]);
-                          }
-                        }}
-                      >
-                        <option value="">无</option>
-                        {imageAssets.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="field">
-                      <span>尾帧图（可选）</span>
-                      <select
-                        aria-label="尾帧参考图"
-                        value={lastFrameId}
-                        disabled={!refs[0]}
-                        onChange={(e) => update({ lastFrameAssetId: e.target.value || undefined })}
-                      >
-                        <option value="">无</option>
-                        {imageAssets.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
+                  {hasMixedMediaRefsSelected ? (
+                    <div className="generation-ref-header">
+                      <span>首尾帧过渡已停用（与参考视频/音频互斥；清空视频和音频参考后可恢复首尾帧模式）</span>
+                    </div>
+                  ) : (
+                    <div className="generation-options">
+                      <label className="field">
+                        <span>首帧图{caps.requiresReference ? '（必填）' : '（可选）'}</span>
+                        <select
+                          aria-label="首帧参考图"
+                          value={refs[0] || ''}
+                          onChange={(e) => {
+                            const nextFirst = e.target.value;
+                            if (!nextFirst) {
+                              setRefs(refs.slice(1));
+                              if (lastFrameId) update({ lastFrameAssetId: undefined });
+                            } else {
+                              setRefs([nextFirst, ...refs.slice(1).filter((id) => id !== nextFirst)]);
+                            }
+                          }}
+                        >
+                          <option value="">无</option>
+                          {imageAssets.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="field">
+                        <span>尾帧图（可选）</span>
+                        <select
+                          aria-label="尾帧参考图"
+                          value={lastFrameId}
+                          disabled={!refs[0]}
+                          onChange={(e) => update({ lastFrameAssetId: e.target.value || undefined })}
+                        >
+                          <option value="">无</option>
+                          {imageAssets.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  )}
 
-                  {caps.referenceMode === 'media-flex' && caps.maxReferences > 1 && !lastFrameId && (
+                  {!supportsOmniRefs && caps.referenceMode === 'media-flex' && caps.maxReferences > 1 && !lastFrameId && (
                     <div className="generation-multi-ref">
                       <div className="generation-ref-header">
                         <span>
@@ -446,7 +572,13 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
                             const asset = imageAssets.find((a) => a.id === id);
                             return (
                               <span key={id} className="generation-ref-chip">
-                                <em>图{idx + 1}</em>
+                                <button
+                                  type="button"
+                                  title={`点击将「图${idx + 1}」插入画面描述`}
+                                  onClick={() => insertRefToken(`图${idx + 1}`)}
+                                >
+                                  <em>图{idx + 1}</em>
+                                </button>
                                 <span className="generation-ref-name">{asset?.name || id}</span>
                                 <button
                                   type="button"
@@ -483,8 +615,237 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
                 </div>
               )}
 
+              {/* Multimodal Omni-Reference Picker (Images + Videos + Audios) */}
+              {supportsOmniRefs && !lastFrameId && (
+                <div className="generation-media-refs">
+                  <div className="generation-multi-ref">
+                    <div className="generation-ref-header">
+                      <span>
+                        全模态混合参考
+                        {caps.maxTotalReferences ? ` · 合计 ${totalSelectedRefs} / ${caps.maxTotalReferences}` : ''}
+                      </span>
+                      {totalSelectedRefs > 0 && (
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() =>
+                            update({
+                              referenceAssetId: undefined,
+                              referenceAssetIds: undefined,
+                              referenceVideoAssetIds: undefined,
+                              referenceAudioAssetIds: undefined,
+                            })
+                          }
+                        >
+                          清空全部
+                        </button>
+                      )}
+                    </div>
+                    {caps.referencePromptHint && (
+                      <p className="generation-model-hint">{caps.referencePromptHint}</p>
+                    )}
+
+                    {/* Reference Images */}
+                    {caps.maxReferences > 0 && (
+                      <div className="generation-multi-ref">
+                        <div className="generation-ref-header">
+                          <span>
+                            <ImagePlus size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+                            参考图片（{refs.length} / {caps.maxReferences}）
+                          </span>
+                        </div>
+                        {refs.length > 0 && (
+                          <div className="generation-ref-chips">
+                            {refs.map((id, idx) => {
+                              const asset = imageAssets.find((a) => a.id === id);
+                              return (
+                                <span key={id} className="generation-ref-chip">
+                                  <button
+                                    type="button"
+                                    title={`点击将「图${idx + 1}」插入画面描述`}
+                                    onClick={() => insertRefToken(`图${idx + 1}`)}
+                                  >
+                                    <em>图{idx + 1}</em>
+                                  </button>
+                                  <span className="generation-ref-name">{asset?.name || id}</span>
+                                  <button
+                                    type="button"
+                                    aria-label={`移除参考图 ${idx + 1}`}
+                                    onClick={() => setRefs(refs.filter((r) => r !== id))}
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <select
+                          aria-label="添加参考图片"
+                          value=""
+                          disabled={
+                            refs.length >= caps.maxReferences ||
+                            totalSelectedRefs >= totalRefLimit ||
+                            !imageAssets.some((a) => !refs.includes(a.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.value) setRefs([...refs, e.target.value]);
+                          }}
+                        >
+                          <option value="">
+                            {imageAssets.length === 0
+                              ? '当前项目暂无图片素材'
+                              : refs.length >= caps.maxReferences || totalSelectedRefs >= totalRefLimit
+                                ? `已达参考上限`
+                                : `+ 添加参考图（${refs.length}/${caps.maxReferences}）`}
+                          </option>
+                          {imageAssets
+                            .filter((a) => !refs.includes(a.id))
+                            .map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {/* Reference Videos */}
+                    {(caps.maxReferenceVideos ?? 0) > 0 && (
+                      <div className="generation-multi-ref">
+                        <div className="generation-ref-header">
+                          <span>
+                            <Video size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+                            参考视频（{refVideos.length} / {caps.maxReferenceVideos}）
+                          </span>
+                        </div>
+                        {refVideos.length > 0 && (
+                          <div className="generation-ref-chips">
+                            {refVideos.map((id, idx) => {
+                              const asset = videoAssets.find((a) => a.id === id);
+                              return (
+                                <span key={id} className="generation-ref-chip">
+                                  <button
+                                    type="button"
+                                    title={`点击将「视频${idx + 1}」插入画面描述`}
+                                    onClick={() => insertRefToken(`视频${idx + 1}`)}
+                                  >
+                                    <em>视频{idx + 1}</em>
+                                  </button>
+                                  <span className="generation-ref-name">{asset?.name || id}</span>
+                                  <button
+                                    type="button"
+                                    aria-label={`移除参考视频 ${idx + 1}`}
+                                    onClick={() => setRefVideos(refVideos.filter((r) => r !== id))}
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <select
+                          aria-label="添加参考视频"
+                          value=""
+                          disabled={
+                            refVideos.length >= (caps.maxReferenceVideos ?? 0) ||
+                            totalSelectedRefs >= totalRefLimit ||
+                            !videoAssets.some((a) => !refVideos.includes(a.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.value) setRefVideos([...refVideos, e.target.value]);
+                          }}
+                        >
+                          <option value="">
+                            {videoAssets.length === 0
+                              ? '当前项目暂无视频素材'
+                              : refVideos.length >= (caps.maxReferenceVideos ?? 0) || totalSelectedRefs >= totalRefLimit
+                                ? `已达参考视频上限`
+                                : `+ 添加参考视频（${refVideos.length}/${caps.maxReferenceVideos}）`}
+                          </option>
+                          {videoAssets
+                            .filter((a) => !refVideos.includes(a.id))
+                            .map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {/* Reference Audios */}
+                    {(caps.maxReferenceAudios ?? 0) > 0 && (
+                      <div className="generation-multi-ref">
+                        <div className="generation-ref-header">
+                          <span>
+                            <AudioLines size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+                            参考音频（{refAudios.length} / {caps.maxReferenceAudios}）
+                          </span>
+                        </div>
+                        {refAudios.length > 0 && (
+                          <div className="generation-ref-chips">
+                            {refAudios.map((id, idx) => {
+                              const asset = audioAssets.find((a) => a.id === id);
+                              return (
+                                <span key={id} className="generation-ref-chip">
+                                  <button
+                                    type="button"
+                                    title={`点击将「音频${idx + 1}」插入画面描述`}
+                                    onClick={() => insertRefToken(`音频${idx + 1}`)}
+                                  >
+                                    <em>音频{idx + 1}</em>
+                                  </button>
+                                  <span className="generation-ref-name">{asset?.name || id}</span>
+                                  <button
+                                    type="button"
+                                    aria-label={`移除参考音频 ${idx + 1}`}
+                                    onClick={() => setRefAudios(refAudios.filter((r) => r !== id))}
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <select
+                          aria-label="添加参考音频"
+                          value=""
+                          disabled={
+                            refAudios.length >= (caps.maxReferenceAudios ?? 0) ||
+                            totalSelectedRefs >= totalRefLimit ||
+                            !audioAssets.some((a) => !refAudios.includes(a.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.value) setRefAudios([...refAudios, e.target.value]);
+                          }}
+                        >
+                          <option value="">
+                            {audioAssets.length === 0
+                              ? '当前项目暂无音频素材'
+                              : refAudios.length >= (caps.maxReferenceAudios ?? 0) || totalSelectedRefs >= totalRefLimit
+                                ? `已达参考音频上限`
+                                : `+ 添加参考音频（${refAudios.length}/${caps.maxReferenceAudios}）`}
+                          </option>
+                          {audioAssets
+                            .filter((a) => !refAudios.includes(a.id))
+                            .map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Option B: Multi-Reference Image / R2V Picker */}
-              {!(draft.use === 'video' && caps.supportsLastFrame) &&
+              {!supportsOmniRefs &&
+                !(draft.use === 'video' && caps.supportsLastFrame) &&
                 caps.referenceMode === 'multi-ref' &&
                 caps.maxReferences > 1 && (
                   <div className="generation-media-refs">

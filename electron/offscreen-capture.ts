@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { link, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Project } from '../src/core/types';
+import type { FontEntry, Project } from '../src/core/types';
 import { durationOf } from '../src/core/project';
 import { binary } from './media';
 import type { MediaServer } from './server';
@@ -30,6 +30,7 @@ export class OffscreenCaptureService {
   constructor(
     private media: MediaServer,
     private devUrl?: string,
+    private getFonts?: () => Promise<FontEntry[]>,
   ) {}
 
   private previewUrl() {
@@ -220,7 +221,8 @@ export class OffscreenCaptureService {
       try {
         win = await this.ensureWindow(targetWidth, targetHeight);
         options.signal?.throwIfAborted();
-        const filmProps = { project, sequenceId, mediaOrigin: this.media.origin };
+        const loadedFonts = this.getFonts ? (await this.getFonts()).filter((f) => Boolean(f.urlPath)) : undefined;
+        const filmProps = { project, sequenceId, mediaOrigin: this.media.origin, ...(loadedFonts?.length ? { fonts: loadedFonts } : {}) };
         const loadRes = (await win.webContents.executeJavaScript(
           `window.__cocraftCapture.load(${JSON.stringify(filmProps)}, ${frame})`,
         )) as CaptureResult;
@@ -278,7 +280,8 @@ export class OffscreenCaptureService {
         options.onProgress?.(0.03, '启动 GPU 离屏舞台');
         win = await this.ensureWindow(targetWidth, targetHeight);
         options.signal?.throwIfAborted();
-        const filmProps = { project, sequenceId, mediaOrigin: this.media.origin };
+        const loadedFonts = this.getFonts ? (await this.getFonts()).filter((f) => Boolean(f.urlPath)) : undefined;
+        const filmProps = { project, sequenceId, mediaOrigin: this.media.origin, ...(loadedFonts?.length ? { fonts: loadedFonts } : {}) };
         const loadRes = (await win.webContents.executeJavaScript(
           `window.__cocraftCapture.load(${JSON.stringify(filmProps)}, 0)`,
         )) as CaptureResult;

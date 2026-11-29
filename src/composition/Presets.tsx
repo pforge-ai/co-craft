@@ -2,11 +2,14 @@ import React from 'react';
 import { useCurrentFrame, useVideoConfig } from 'remotion';
 import type { Clip, Project } from '../core/types';
 import { getPreset, isLightHex, phaseAtSecond, resolveProjectStyle } from '../core/presets';
+import { resolveFontFamilyCss } from '../core/fonts';
 import { TeardownStage } from './ThreeStage';
 import { SpatialStage } from './SpatialStage';
 import { SeeCodeRig, TinychartsRig, WhiteboardSketchRig, AnatomyRig, ScreenFocusRig } from './ScienceRigs';
+import { AdjustmentLayerRenderer, StickerOverlayRenderer } from './CreativeEffects';
 
 const family = '-apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", sans-serif';
+const PresetFontContext = React.createContext<string>(family);
 const mono = '"SFMono-Regular", Consolas, monospace';
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
 const out = (v: number) => 1 - Math.pow(1 - clamp(v), 3);
@@ -15,15 +18,15 @@ const progress = (frame: number, fps: number, delay = 0, seconds = 0.7) =>
 const textOf = (p: Record<string, unknown>, key: string, fallback = '') => String(p[key] ?? fallback);
 let measureContext: CanvasRenderingContext2D | null | undefined;
 const metrics = new Map<string, number>();
-function measure(text: string, font: number, weight: number) {
-  const key = `${font}|${weight}|${text}`;
+function measure(text: string, font: number, weight: number, fontStack = family) {
+  const key = `${font}|${weight}|${fontStack}|${text}`;
   const cached = metrics.get(key);
   if (cached !== undefined) return cached;
   if (measureContext === undefined && typeof document !== 'undefined')
     measureContext = document.createElement('canvas').getContext('2d');
   let width = 0;
   if (measureContext) {
-    measureContext.font = `${weight} ${font}px ${family}`;
+    measureContext.font = `${weight} ${font}px ${fontStack}`;
     width = measureContext.measureText(text).width;
   } else width = [...text].reduce((n, c) => n + (/[^\x00-\xff]/.test(c) ? 1 : 0.58), 0) * font;
   if (metrics.size > 6000) metrics.clear();
@@ -51,11 +54,11 @@ function phraseTokens(paragraph: string) {
   if (prefix) tokens.push(prefix);
   return tokens;
 }
-function wrapTokens(tokens: string[], width: number, font: number, weight: number) {
+function wrapTokens(tokens: string[], width: number, font: number, weight: number, fontStack = family) {
   const lines: string[] = [];
   let row = '';
   for (const token of tokens) {
-    if (measure(row + token, font, weight) <= width) {
+    if (measure(row + token, font, weight, fontStack) <= width) {
       row += token;
       continue;
     }
@@ -64,10 +67,10 @@ function wrapTokens(tokens: string[], width: number, font: number, weight: numbe
       row = '';
     }
     const next = token.trimStart();
-    if (measure(next, font, weight) <= width) row = next;
+    if (measure(next, font, weight, fontStack) <= width) row = next;
     else
       for (const c of next) {
-        if (row && measure(row + c, font, weight) > width) {
+        if (row && measure(row + c, font, weight, fontStack) > width) {
           lines.push(row);
           row = '';
         }
@@ -78,26 +81,26 @@ function wrapTokens(tokens: string[], width: number, font: number, weight: numbe
   return lines;
 }
 const layouts = new Map<string, { font: number; lines: string }>();
-function fit(text: string, width: number, height: number, preferred: number, weight = 600) {
-  const key = JSON.stringify([text, width, height, preferred, weight]),
+function fit(text: string, width: number, height: number, preferred: number, weight = 600, fontStack = family) {
+  const key = JSON.stringify([text, width, height, preferred, weight, fontStack]),
     cached = layouts.get(key);
   if (cached) return cached;
   const paragraphs = text.split('\n').map(phraseTokens);
   let font = preferred,
     groups: string[][] = [];
   for (let attempt = 0; attempt < 75; attempt++) {
-    groups = paragraphs.map((tokens) => wrapTokens(tokens, width, font, weight));
+    groups = paragraphs.map((tokens) => wrapTokens(tokens, width, font, weight, fontStack));
     if (groups.reduce((n, rows) => n + rows.length, 0) * font * 1.18 <= height) break;
     font *= 0.94;
   }
   groups = groups.map((lines, i) => {
-    if (lines.length < 2 || measure(lines[lines.length - 1], font, weight) > width * 0.43) return lines;
+    if (lines.length < 2 || measure(lines[lines.length - 1], font, weight, fontStack) > width * 0.43) return lines;
     let low = width * 0.52,
       high = width,
       best = lines;
     for (let n = 0; n < 6; n++) {
       const mid = (low + high) / 2,
-        wrapped = wrapTokens(paragraphs[i], mid, font, weight);
+        wrapped = wrapTokens(paragraphs[i], mid, font, weight, fontStack);
       if (wrapped.length === lines.length) {
         best = wrapped;
         high = mid;
@@ -116,6 +119,7 @@ function TextBlock({
   height,
   size,
   weight = 600,
+  fontStack,
   style = {},
 }: {
   text: string;
@@ -123,9 +127,11 @@ function TextBlock({
   height: number;
   size: number;
   weight?: number;
+  fontStack?: string;
   style?: React.CSSProperties;
 }) {
-  const f = fit(text, width, height, size, weight);
+  const ctxFont = React.useContext(PresetFontContext);
+  const f = fit(text, width, height, size, weight, fontStack || ctxFont);
   return (
     <div
       data-preset-text
@@ -601,12 +607,13 @@ export function PresetFrame({
     fontWeight: 500,
     color: dim,
   };
+  const resolvedFamily = p.fontFamily ? resolveFontFamilyCss(p.fontFamily) : family;
   const root: React.CSSProperties = {
     ...absolute,
     width: w,
     height: h,
     overflow: 'hidden',
-    fontFamily: family,
+    fontFamily: resolvedFamily,
     color: ink,
     background: transparent ? 'transparent' : base,
     opacity,
@@ -614,14 +621,35 @@ export function PresetFrame({
     transformOrigin: 'center',
   };
   let content: React.ReactNode;
-  if (presetId === 'phase-study')
+  if (presetId === 'adjustment-layer')
+    return <AdjustmentLayerRenderer frame={frame} fps={fps} props={p} standalone={standalone} />;
+  if (presetId === 'sticker-overlay')
     return (
       <div
         data-preset={presetId}
         style={{ ...root, opacity: Number(p.opacity ?? 1), background: 'transparent' }}
       >
-        <PhaseCurtain width={w} height={h} frame={frame} fps={fps} props={p} />
+        <StickerOverlayRenderer
+          stickerId={textOf(p, 'stickerId', 'arrow-sketch')}
+          width={w}
+          height={h}
+          frame={frame}
+          fps={fps}
+          duration={duration}
+          props={p}
+        />
       </div>
+    );
+  if (presetId === 'phase-study')
+    return (
+      <PresetFontContext.Provider value={resolvedFamily}>
+        <div
+          data-preset={presetId}
+          style={{ ...root, opacity: Number(p.opacity ?? 1), background: 'transparent' }}
+        >
+          <PhaseCurtain width={w} height={h} frame={frame} fps={fps} props={p} />
+        </div>
+      </PresetFontContext.Provider>
     );
   if (presetId === 'gradient-orbit')
     content = (
@@ -1092,7 +1120,7 @@ export function PresetFrame({
     );
   } else if (presetId === 'glass-caption') {
     const maxW = Math.min(safeW, portrait ? safeW : 1500 * u);
-    const fitted = fit(text, maxW - 64 * u, h * 0.22, 54 * u, 550);
+    const fitted = fit(text, maxW - 64 * u, h * 0.22, 54 * u, 550, resolvedFamily);
     content = (
       <div
         style={{
@@ -1140,7 +1168,7 @@ export function PresetFrame({
     );
     const first = Math.max(0, Math.floor(active / 4) * 4),
       page = chunks.slice(first, first + 4);
-    const f = fit(page.join(' '), safeW - 80 * u, h * 0.16, 64 * u, 650).font;
+    const f = fit(page.join(' '), safeW - 80 * u, h * 0.16, 64 * u, 650, resolvedFamily).font;
     content = (
       <div
         style={{
@@ -1612,9 +1640,11 @@ export function PresetFrame({
     );
   }
   return (
-    <div data-preset={presetId} style={root}>
-      {content}
-    </div>
+    <PresetFontContext.Provider value={resolvedFamily}>
+      <div data-preset={presetId} style={root}>
+        {content}
+      </div>
+    </PresetFontContext.Provider>
   );
 }
 export function PresetContent({

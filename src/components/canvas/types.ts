@@ -15,6 +15,8 @@ export interface CanvasGenerationOptions {
   modelId?: string;
   referenceAssetId?: string;
   referenceAssetIds?: string[];
+  referenceVideoAssetIds?: string[];
+  referenceAudioAssetIds?: string[];
   lastFrameAssetId?: string;
   motionVideoAssetId?: string;
   driverAudioAssetId?: string;

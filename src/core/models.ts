@@ -1,4 +1,5 @@
 import type { ModelAdapter, ModelDefinition, ModelUse, ProviderConnection, Settings } from './types';
+import { isMediaStorageConfigured } from './mediaStorage';
 
 export const modelUses: { id: ModelUse; name: string; description: string }[] = [
   { id: 'agent', name: '剪辑与编排', description: '理解需求、编写画面、调用工具并修改工程' },
@@ -195,8 +196,15 @@ export const providerModelSuites: Partial<
         parameters: { size: '2K', watermark: false },
       },
       {
+        name: 'Seedance 2.5 Flash · 极速全模态视频',
+        modelId: 'doubao-seedance-2-5-flash-261115',
+        capabilities: ['video'],
+        adapter: 'ark-video',
+        parameters: { resolution: '720p', ratio: '16:9', duration: 5, generate_audio: true, watermark: false },
+      },
+      {
         name: 'Seedance 2.5 · 旗舰视频（长时序/音画同步）',
-        modelId: 'doubao-seedance-2-5',
+        modelId: 'doubao-seedance-2-5-260628',
         capabilities: ['video'],
         adapter: 'ark-video',
         parameters: { resolution: '720p', ratio: '16:9', duration: 5, generate_audio: true, watermark: false },
@@ -213,7 +221,7 @@ export const providerModelSuites: Partial<
       agent: 'doubao-seed-1-6',
       vision: 'doubao-seed-1-6',
       image: 'doubao-seedream-5-5-261028',
-      video: 'doubao-seedance-2-5',
+      video: 'doubao-seedance-2-5-flash-261115',
     },
   },
   minimax: {
@@ -238,7 +246,7 @@ export const providerModelSuites: Partial<
         modelId: 'MiniMax-H3',
         capabilities: ['video'],
         adapter: 'minimax-video',
-        parameters: { resolution: '1080P', ratio: '16:9', duration: 6, generate_audio: true },
+        parameters: { resolution: '768P', ratio: '16:9', duration: 6, generate_audio: true },
       },
       {
         name: '海螺 Hailuo 2.3 · 高动态运镜视频',
@@ -334,8 +342,8 @@ export const curatedModelsByProtocol: Record<ProviderConnection['protocol'], Cur
     { modelId: 'doubao-seedream-5-0-260128', name: 'Seedream 5.0 Lite · 高速生图', adapter: 'ark-image', capabilities: ['image'], parameters: { size: '2048x2048', watermark: false } },
     { modelId: 'doubao-seedream-4-5-251128', name: 'Seedream 4.5 · 多图融合生图', adapter: 'ark-image', capabilities: ['image'], parameters: { size: '2K', watermark: false } },
     { modelId: 'doubao-seedream-3-0-t2i', name: 'Seedream 3.0 · 经典文生图', adapter: 'ark-image', capabilities: ['image'], parameters: { watermark: false } },
-    { modelId: 'doubao-seedance-2-5', name: 'Seedance 2.5 · 旗舰视频（30s/全模态/音频）', adapter: 'ark-video', capabilities: ['video'], parameters: { resolution: '720p', ratio: '16:9', duration: 5, generate_audio: true, watermark: false } },
-    { modelId: 'doubao-seedance-2-5-flash', name: 'Seedance 2.5 Flash · 极速旗舰视频', adapter: 'ark-video', capabilities: ['video'], parameters: { resolution: '720p', ratio: '16:9', duration: 5, generate_audio: true, watermark: false } },
+    { modelId: 'doubao-seedance-2-5-flash-261115', name: 'Seedance 2.5 Flash · 极速全模态视频（30s/音频）', adapter: 'ark-video', capabilities: ['video'], parameters: { resolution: '720p', ratio: '16:9', duration: 5, generate_audio: true, watermark: false } },
+    { modelId: 'doubao-seedance-2-5-260628', name: 'Seedance 2.5 · 旗舰视频（30s/全模态/音频）', adapter: 'ark-video', capabilities: ['video'], parameters: { resolution: '720p', ratio: '16:9', duration: 5, generate_audio: true, watermark: false } },
     { modelId: 'doubao-seedance-2-0-260128', name: 'Seedance 2.0 · 电影级视频', adapter: 'ark-video', capabilities: ['video'], parameters: { resolution: '720p', ratio: '16:9', duration: 5, generate_audio: true, watermark: false } },
     { modelId: 'doubao-seedance-2-0-fast-260128', name: 'Seedance 2.0 Fast · 高速视频', adapter: 'ark-video', capabilities: ['video'], parameters: { resolution: '720p', ratio: '16:9', duration: 5, generate_audio: true, watermark: false } },
     { modelId: 'doubao-seedance-1-5-pro-251215', name: 'Seedance 1.5 Pro · 音画同步视频', adapter: 'ark-video', capabilities: ['video'], parameters: { resolution: '720p', ratio: '16:9', duration: 5, generate_audio: true, watermark: false } },
@@ -348,7 +356,7 @@ export const curatedModelsByProtocol: Record<ProviderConnection['protocol'], Cur
     { modelId: 'MiniMax-H3-Image-Highspeed', name: 'MiniMax H3-Image Highspeed · 极速生图', adapter: 'minimax-image', capabilities: ['image'], parameters: { size: '2048x1152' } },
     { modelId: 'image-01', name: 'MiniMax image-01 · 经典文生图/人物参考', adapter: 'minimax-image', capabilities: ['image'], parameters: { aspect_ratio: '16:9' } },
     { modelId: 'image-01-live', name: 'MiniMax image-01-live · 动漫/手绘风格图', adapter: 'minimax-image', capabilities: ['image'], parameters: { aspect_ratio: '16:9' } },
-    { modelId: 'MiniMax-H3', name: 'MiniMax H3 · 2K 立体声全能视频（最长 15s）', adapter: 'minimax-video', capabilities: ['video'], parameters: { resolution: '1080P', ratio: '16:9', duration: 6, generate_audio: true } },
+    { modelId: 'MiniMax-H3', name: 'MiniMax H3 · 2K 立体声全能视频（最长 15s）', adapter: 'minimax-video', capabilities: ['video'], parameters: { resolution: '768P', ratio: '16:9', duration: 6, generate_audio: true } },
     { modelId: 'MiniMax-Hailuo-2.3', name: '海螺 Hailuo 2.3 · 物理与动态表现视频', adapter: 'minimax-video', capabilities: ['video'], parameters: { resolution: '1080P', duration: 6, prompt_optimizer: true } },
     { modelId: 'MiniMax-Hailuo-2.3-Fast', name: '海螺 Hailuo 2.3 Fast · 极速视频', adapter: 'minimax-video', capabilities: ['video'], parameters: { resolution: '768P', duration: 6, prompt_optimizer: true } },
     { modelId: 'MiniMax-Hailuo-02', name: '海螺 Hailuo 02 · 首尾帧与导演运镜', adapter: 'minimax-video', capabilities: ['video'], parameters: { resolution: '1080P', duration: 6, prompt_optimizer: true } },
@@ -384,6 +392,11 @@ export const curatedModelsByProtocol: Record<ProviderConnection['protocol'], Cur
 
 export interface ModelInputCapabilities {
   maxReferences: number;
+  maxReferenceVideos?: number;
+  maxReferenceAudios?: number;
+  maxTotalReferences?: number;
+  supportsMixedMediaRefs?: boolean;
+  referencePromptHint?: string;
   referenceMode: 'none' | 'image-ref' | 'first-frame' | 'multi-ref' | 'media-flex';
   requiresReference: boolean;
   supportsLastFrame: boolean;
@@ -492,7 +505,11 @@ export function modelInputCapabilities(
     if (/^wan3\.0/i.test(id)) {
       return {
         ...base,
-        maxReferences: 8,
+        maxReferences: 10,
+        maxReferenceVideos: 5,
+        maxReferenceAudios: 5,
+        maxTotalReferences: 12,
+        supportsMixedMediaRefs: true,
         referenceMode: 'media-flex',
         supportsLastFrame: true,
         supportsResolution: true,
@@ -502,7 +519,8 @@ export function modelInputCapabilities(
         supportsSizeInput: false,
         supportsAudioToggle: true,
         durationRange: [2, 30],
-        hint: 'Wan 3.0 全能视频：可纯文生、首尾帧过渡或多图主体参考，原生支持音画同步（2–30s）',
+        referencePromptHint: 'Wan 3.0 全能视频支持多图 + 多视频 + 多音频混合参考，可用「图1 / 视频1 / 音频1」引用',
+        hint: 'Wan 3.0 全能视频：可纯文生、首尾帧过渡或多图/视频/音频混合参考，原生支持音画同步（2–30s）',
       };
     }
     if (/^(wan2\.7|happyhorse)/i.test(id)) {
@@ -511,6 +529,15 @@ export function modelInputCapabilities(
       return {
         ...base,
         maxReferences: isR2V ? 5 : isI2V ? 1 : 0,
+        ...(isR2V
+          ? {
+              maxReferenceVideos: 3,
+              maxReferenceAudios: 2,
+              maxTotalReferences: 5,
+              supportsMixedMediaRefs: true,
+              referencePromptHint: '支持多图 + 参考视频 + 参考音频混合参考（合计 ≤5），可用「图1 / 视频1 / 音频1」引用',
+            }
+          : {}),
         referenceMode: isR2V ? 'multi-ref' : isI2V ? 'first-frame' : 'none',
         requiresReference: isR2V || isI2V,
         supportsLastFrame: isI2V,
@@ -522,7 +549,7 @@ export function modelInputCapabilities(
         supportsAudioToggle: true,
         durationRange: [2, 15],
         hint: isR2V
-          ? '多主体参考生视频：最多选择 5 张参考图，在描述中引用「图1 / 图2」保持主体一致'
+          ? '多主体参考生视频：最多 5 个图/视频/音频混合参考，在描述中引用「图1 / 视频1 / 音频1」保持主体与节奏一致'
           : isI2V
             ? '图生视频：必选首帧图，可选尾帧图控制起止过渡'
             : '文生视频：选择清晰度与画幅比例即可直出',
@@ -533,6 +560,15 @@ export function modelInputCapabilities(
       return {
         ...base,
         maxReferences: isOmni ? 4 : 1,
+        ...(isOmni
+          ? {
+              maxReferenceVideos: 2,
+              maxReferenceAudios: 2,
+              maxTotalReferences: 6,
+              supportsMixedMediaRefs: true,
+              referencePromptHint: 'Kling v3 Omni 支持最多 4 图 + 2 视频 + 2 音频混合参考（合计 ≤6），可用「图1 / 视频1 / 音频1」引用',
+            }
+          : {}),
         referenceMode: isOmni ? 'media-flex' : 'first-frame',
         supportsLastFrame: true,
         supportsResolution: false,
@@ -541,7 +577,9 @@ export function modelInputCapabilities(
         supportsSizeInput: false,
         supportsAudioToggle: true,
         durationRange: [3, 15],
-        hint: '百炼托管可灵 v3 视频生成：支持原生音画同步与首尾帧控制',
+        hint: isOmni
+          ? '百炼托管可灵 v3 Omni 全能视频：支持多图 + 视频 + 音频混合参考与原生音画同步'
+          : '百炼托管可灵 v3 视频生成：支持原生音画同步与首尾帧控制',
       };
     }
     if (/^wan2\.2-animate-(move|mix)/i.test(id)) {
@@ -639,21 +677,33 @@ export function modelInputCapabilities(
   }
 
   if (adapter === 'ark-video') {
-    const isV2 = /seedance-2|seedance-1-5/i.test(id);
+    const isSeedance2 = /seedance-2/i.test(id);
+    const isSeedance25Flash = /seedance-2-5-flash/i.test(id);
+    const isSeedance25 = /seedance-2-5|seedance-2\.5/i.test(id);
+    const isV2 = isSeedance2 || /seedance-1-5/i.test(id);
     return {
       ...base,
-      maxReferences: /seedance-2/i.test(id) ? 6 : 1,
-      referenceMode: /seedance-2/i.test(id) ? 'media-flex' : 'first-frame',
+      maxReferences: isSeedance25 ? 10 : isSeedance2 ? 9 : 1,
+      ...(isSeedance2
+        ? {
+            maxReferenceVideos: isSeedance25 ? 5 : 3,
+            maxReferenceAudios: isSeedance25 ? 5 : 3,
+            maxTotalReferences: isSeedance25 ? 20 : 12,
+            supportsMixedMediaRefs: true,
+            referencePromptHint: 'Seedance 2.x 原生支持多图 + 参考视频 + 参考音频全模态混合输入（注意与首尾帧模式互斥）',
+          }
+        : {}),
+      referenceMode: isSeedance2 ? 'media-flex' : 'first-frame',
       supportsLastFrame: true,
       supportsResolution: true,
-      resolutions: ['480p', '720p', '1080p'],
+      resolutions: isSeedance25Flash ? ['480p', '720p'] : ['480p', '720p', '1080p'],
       supportsAspectRatio: true,
       aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'],
       supportsSizeInput: false,
       supportsAudioToggle: isV2,
-      durationRange: /seedance-2-5|seedance-2\.5/i.test(id) ? [4, 30] : [3, 12],
-      hint: /seedance-2/i.test(id)
-        ? 'Seedance 2.x 支持首尾帧、多图主体参考与原生音画同步（可在模型 ID 填推理接入点 ep-xxx）'
+      durationRange: isSeedance25 ? [4, 30] : isSeedance2 ? [4, 15] : [3, 12],
+      hint: isSeedance2
+        ? 'Seedance 2.x 支持首尾帧、多图 + 参考视频 + 参考音频混合输入与原生音画同步（可在模型 ID 填推理接入点 ep-xxx）'
         : 'Seedance 支持首尾帧控制与画面比例选择',
     };
   }
@@ -679,19 +729,28 @@ export function modelInputCapabilities(
     const isT2VOnly = /^t2v-/i.test(id);
     return {
       ...base,
-      maxReferences: isH3 ? 6 : isT2VOnly ? 0 : 1,
+      maxReferences: isH3 ? 9 : isT2VOnly ? 0 : 1,
+      ...(isH3
+        ? {
+            maxReferenceVideos: 3,
+            maxReferenceAudios: 3,
+            maxTotalReferences: 12,
+            supportsMixedMediaRefs: true,
+            referencePromptHint: '支持最多 9 图 + 3 视频 + 3 音频混合参考（合计 ≤12），在描述中指明参考画面/动作/声音来源',
+          }
+        : {}),
       referenceMode: isH3 ? 'media-flex' : isT2VOnly ? 'none' : 'first-frame',
       requiresReference: isI2VOnly,
       supportsLastFrame: isH3 || /hailuo-(2|02)/i.test(id),
       supportsResolution: true,
-      resolutions: isH3 ? ['720P', '1080P', '2K'] : ['768P', '1080P'],
+      resolutions: isH3 ? ['480P', '768P', '2K'] : ['768P', '1080P'],
       supportsAspectRatio: isH3,
       aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4'],
       supportsSizeInput: false,
       supportsAudioToggle: isH3,
       durationRange: isH3 ? [4, 15] : [6, 10],
       hint: isH3
-        ? 'MiniMax H3 支持 2K 原生立体声、首尾帧与多图参考；提示词可写 [Push in] / [Pan right] 等运镜指令'
+        ? 'MiniMax H3 支持 2K 原生立体声、首尾帧与多图 + 视频 + 音频全模态混合参考；提示词可写 [Push in] / [Pan right] 等运镜指令'
         : '海螺视频支持首尾帧与运镜指令语法（如 [Push in]、[Pan left]、[Zoom in]）',
     };
   }
@@ -782,7 +841,7 @@ export function inferModelFromId(
       return { name: id, modelId: id, adapter: 'minimax-image', capabilities: ['image'], parameters: {} };
     }
     if (/(minimax-h3|hailuo|t2v|i2v|s2v|video)/i.test(lower)) {
-      return { name: id, modelId: id, adapter: 'minimax-video', capabilities: ['video'], parameters: { resolution: '1080P', duration: 6 } };
+      return { name: id, modelId: id, adapter: 'minimax-video', capabilities: ['video'], parameters: { resolution: '768P', duration: 6 } };
     }
     if (/(speech|t2a)/i.test(lower)) {
       return { name: id, modelId: id, adapter: 'minimax-speech', capabilities: ['speech'], parameters: { voice: 'male-qn-qingse', speed: 1 } };
@@ -901,6 +960,8 @@ export function recommendModelForInputs(
     projectDefaults?: Partial<Record<ModelUse, string>>;
     preferredModelId?: string;
     refCount?: number;
+    refVideoCount?: number;
+    refAudioCount?: number;
     hasLastFrame?: boolean;
     hasMotionVideo?: boolean;
     motionMode?: 'move' | 'mix';
@@ -920,6 +981,8 @@ export function recommendModelForInputs(
   };
   const defCaps = defaultModel ? modelInputCapabilities(defaultModel) : null;
   const refCount = opts.refCount ?? 0;
+  const refVideoCount = opts.refVideoCount ?? 0;
+  const refAudioCount = opts.refAudioCount ?? 0;
 
   if (use === 'video' && opts.hasDriverAudio) {
     if (defaultModel && defCaps?.supportsDriverAudio) return defaultModel;
@@ -939,6 +1002,41 @@ export function recommendModelForInputs(
       models.find((m) => matchExact(m)) ||
       models.find((m) => isConnected(m) && modelInputCapabilities(m).supportsMotionVideo) ||
       models.find((m) => modelInputCapabilities(m).supportsMotionVideo);
+    if (hit) return hit;
+  }
+  if (use === 'video' && (refVideoCount > 0 || refAudioCount > 0)) {
+    const fitsMixed = (m: ModelDefinition) => {
+      const c = modelInputCapabilities(m);
+      if (!c.supportsMixedMediaRefs) return false;
+      if (refVideoCount > 0 && (c.maxReferenceVideos ?? 0) < 1) return false;
+      if (refAudioCount > 0 && (c.maxReferenceAudios ?? 0) < 1) return false;
+      return true;
+    };
+    const hasMediaStorage = isMediaStorageConfigured(settings.mediaStorage);
+    const defaultNeedsUnconfiguredStorage =
+      defaultModel?.adapter === 'ark-video' && refVideoCount > 0 && !hasMediaStorage;
+    if (defaultModel && isConnected(defaultModel) && fitsMixed(defaultModel) && !defaultNeedsUnconfiguredStorage) {
+      return defaultModel;
+    }
+    const mixedPriority = (m: ModelDefinition) => {
+      const mid = m.modelId.toLowerCase();
+      if (/minimax-h3/i.test(mid)) return 1;
+      if (!hasMediaStorage && refVideoCount > 0 && m.adapter === 'ark-video') {
+        if (/seedance-2-5|seedance-2\.5/i.test(mid)) return 7;
+        return 8;
+      }
+      if (/seedance-2-5|seedance-2\.5/i.test(mid)) return 2;
+      if (/seedance-2/i.test(mid)) return 3;
+      if (/^wan3\.0/i.test(mid)) return 4;
+      if (/wan2\.7-r2v|happyhorse.*-r2v/i.test(mid)) return 5;
+      if (/kling\/.*omni/i.test(mid)) return 6;
+      return 10;
+    };
+    const sorted = [...models].sort((a, b) => mixedPriority(a) - mixedPriority(b));
+    const hit =
+      sorted.find((m) => isConnected(m) && fitsMixed(m)) ||
+      (defaultModel && fitsMixed(defaultModel) ? defaultModel : undefined) ||
+      sorted.find(fitsMixed);
     if (hit) return hit;
   }
   if (use === 'image' && opts.transparentBg && (!defCaps || !defCaps.supportsTransparentBg)) {

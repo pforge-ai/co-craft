@@ -14,6 +14,17 @@ import {
   Plus,
   X,
   Diamond,
+  Scissors,
+  ArrowLeftToLine,
+  ArrowRightToLine,
+  Snowflake,
+  Unlink,
+  Copy,
+  ClipboardPaste,
+  PackagePlus,
+  Trash2,
+  Flag,
+  Wand2,
 } from 'lucide-react';
 import type {
   Sequence,
@@ -24,6 +35,7 @@ import type {
   TransitionType,
   Asset,
   TimelineTrackDef,
+  TimelineMarker,
   KeyframeProperty,
 } from '../core/types';
 import { BUILT_IN_TRANSITIONS } from '../core/presets';
@@ -35,7 +47,26 @@ import {
   isTrackCompatibleWithClip,
   resolveSequenceTracks,
 } from '../core/tracks';
-import { durationOf, splitOperations, timecode, timecodeFrames } from '../core/project';
+import {
+  detachAudioFromClipOperations,
+  durationOf,
+  splitOperations,
+  timecode,
+  timecodeFrames,
+} from '../core/project';
+import {
+  applyCaptionStyleToTrackOperations,
+  deleteClipsWithAutoRippleOperations,
+  extractClipAttributes,
+  freezeFrameOperations,
+  moveSelectedClipsOperations,
+  pasteClipAttributesOperations,
+  removeMarkerOperations,
+  rippleTrimToPlayheadOperations,
+  upsertMarkerOperations,
+  type ClipAttributeCategory,
+  type CopiedClipAttributes,
+} from '../core/nle';
 import { mediaUrl } from '../composition/Film';
 import { pointerDrag } from '../lib/pointerDrag';
 import type { PlayheadClock } from '../lib/playheadClock';
@@ -44,6 +75,76 @@ import {
   TimelineCurveLane,
   defaultCurvePropertyForClip,
 } from './TimelineCurveDrawer';
+
+export interface TimelineProps {
+  project: Project;
+  sequence: Sequence;
+  playheadClock?: PlayheadClock;
+  frame?: number;
+  selected: string | null;
+  selectedIds?: string[];
+  onSelect: (id: string | null, additive?: boolean) => void;
+  onSelectMany?: (ids: string[], primaryId: string | null) => void;
+  onSeek: (frame: number, options?: { scrubbing?: boolean }) => void;
+  onEndScrub?: (frame: number) => void;
+  onEdit: (name: string, operations: EditOperation[]) => void;
+  onAssetDrop: (id: string, frame: number, targetTrack?: { track: Track; trackId: string; layer: number }) => void;
+  mediaOrigin: string;
+  zoom: number;
+  onZoomChange?: (nextZoom: number) => void;
+  snap: boolean;
+  toolMode?: 'select' | 'razor';
+  curveClipId?: string | null;
+  onToggleCurveClip?: (clipId: string | null) => void;
+  onRequestFreezeFrame?: (clip: Clip) => void;
+  onCopyAttributes?: (clip: Clip) => void;
+  onPasteAttributes?: (targetClipIds: string[]) => void;
+  hasCopiedAttributes?: boolean;
+  onDetachAudio?: (clip: Clip) => void;
+  onSaveAsAsset?: () => void;
+  onAddMarkerAt?: (frame: number) => void;
+  onEditMarker?: (marker: TimelineMarker) => void;
+  onDeleteMarker?: (markerId: string) => void;
+  autoRipple?: boolean;
+}
+
+const ALL_PASTE_CATEGORIES: ClipAttributeCategory[] = [
+  'transform',
+  'color',
+  'cropMask',
+  'textStyle',
+  'audio',
+  'transition',
+];
+
+type TimelineDragState = {
+  id: string;
+  mode: 'move' | 'in' | 'out' | 'slip';
+  start: number;
+  duration: number;
+  sourceIn: number;
+  deltaFrames: number;
+  multiIds?: string[];
+  snapFrame?: number;
+  targetTrackId?: string;
+};
+
+type FadeDragState = {
+  clipId: string;
+  edge: 'in' | 'out';
+  seconds: number;
+};
+
+type MarqueeRect = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
+type ContextMenuState =
+  | { kind: 'clip'; x: number; y: number; clip: Clip }
+  | { kind: 'ruler'; x: number; y: number; frame: number; marker?: TimelineMarker };
 
 const WaveformSvg = React.memo(function WaveformSvg({
   waveform,
@@ -107,6 +208,11 @@ type LaneRow = {
 
 const iconForTrack = (kind: Track) =>
   kind === 'overlay' ? Layers : kind === 'visual' ? Film : kind === 'caption' ? Type : Volume2;
+
+function formatRateBadge(rate: number): string {
+  const fixed = rate.toFixed(2).replace(/\.?0+$/, '');
+  return `${fixed}x`;
+}
 
 const TimelineTrackLabels = React.memo(function TimelineTrackLabels({
   labelsRef,
@@ -379,22 +485,77 @@ const TimelineTrackLabels = React.memo(function TimelineTrackLabels({
 const TimelineRuler = React.memo(function TimelineRuler({
   ticks,
   totalFrames,
+  duration,
   fps,
   showFramePrecision,
+  markers,
+  inFrame,
+  outFrame,
   onStartScrub,
+  onSeekMarker,
+  onDoubleClickMarker,
+  onMarkerContextMenu,
+  onRulerContextMenu,
 }: {
   ticks: number[];
   totalFrames: number;
+  duration: number;
   fps: number;
   showFramePrecision: boolean;
+  markers: TimelineMarker[];
+  inFrame?: number | null;
+  outFrame?: number | null;
   onStartScrub: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onSeekMarker: (frame: number) => void;
+  onDoubleClickMarker: (marker: TimelineMarker) => void;
+  onMarkerContextMenu: (e: React.MouseEvent<HTMLButtonElement>, marker: TimelineMarker) => void;
+  onRulerContextMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
+  const hasIO = inFrame != null || outFrame != null;
+  const rawIn = inFrame != null ? Math.max(0, inFrame) : 0;
+  const rawOut = outFrame != null ? Math.min(totalFrames, outFrame) : Math.min(totalFrames, duration);
+  const ioStart = Math.min(rawIn, rawOut);
+  const ioEnd = Math.max(rawIn, rawOut);
+
   return (
-    <div className="ruler" onPointerDown={onStartScrub}>
+    <div className="ruler" onPointerDown={onStartScrub} onContextMenu={onRulerContextMenu}>
+      {hasIO && (
+        <div
+          className="tl-io-range"
+          style={{
+            left: `${(ioStart / totalFrames) * 100}%`,
+            width: `${(Math.max(1, ioEnd - ioStart) / totalFrames) * 100}%`,
+          }}
+          title={`入出点区间：${timecodeFrames(ioStart, fps)} — ${timecodeFrames(ioEnd, fps)}`}
+        />
+      )}
       {ticks.map((tickFrame, i) => (
         <span style={{ left: `${(tickFrame / totalFrames) * 100}%` }} key={i}>
           {showFramePrecision ? timecodeFrames(tickFrame, fps) : timecode(tickFrame, fps).slice(0, 5)}
         </span>
+      ))}
+      {markers.map((m) => (
+        <button
+          key={m.id}
+          type="button"
+          className="tl-marker"
+          style={{
+            left: `${(Math.min(totalFrames, Math.max(0, m.frame)) / totalFrames) * 100}%`,
+            ['--marker-color' as string]: m.color || '#f59e0b',
+          }}
+          aria-label={`标记点 ${m.label}`}
+          title={`${m.label}${m.note ? ` — ${m.note}` : ''} (${timecodeFrames(m.frame, fps)}) · 点击跳转 / 右键管理`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSeekMarker(m.frame);
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            onDoubleClickMarker(m);
+          }}
+          onContextMenu={(e) => onMarkerContextMenu(e, m)}
+        />
       ))}
     </div>
   );
@@ -412,7 +573,9 @@ const TimelineLanes = React.memo(function TimelineLanes({
   contentWidth,
   selected,
   selectedIds,
+  marqueeHitIds,
   drag,
+  fadeDrag,
   toolMode,
   mediaOrigin,
   curveClip,
@@ -427,6 +590,8 @@ const TimelineLanes = React.memo(function TimelineLanes({
   onLaneClick,
   onAssetDropAt,
   onClipDragStart,
+  onClipFadeDragStart,
+  onClipContextMenu,
   onClipRazorHover,
   onClipDoubleClick,
   onClipSelect,
@@ -444,14 +609,9 @@ const TimelineLanes = React.memo(function TimelineLanes({
   contentWidth: number;
   selected: string | null;
   selectedIds: string[];
-  drag: {
-    id: string;
-    start: number;
-    duration: number;
-    sourceIn: number;
-    snapFrame?: number;
-    targetTrackId?: string;
-  } | null;
+  marqueeHitIds: Set<string> | null;
+  drag: TimelineDragState | null;
+  fadeDrag: FadeDragState | null;
   toolMode: 'select' | 'razor';
   mediaOrigin: string;
   curveClip: Clip | null;
@@ -466,6 +626,8 @@ const TimelineLanes = React.memo(function TimelineLanes({
   onLaneClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   onAssetDropAt: (payload: string, target: HTMLDivElement, clientX: number, trackDef: TimelineTrackDef) => void;
   onClipDragStart: (e: React.PointerEvent<HTMLElement>, clip: Clip, mode: 'move' | 'in' | 'out') => void;
+  onClipFadeDragStart: (e: React.PointerEvent<HTMLElement>, clip: Clip, edge: 'in' | 'out') => void;
+  onClipContextMenu: (e: React.MouseEvent<HTMLDivElement>, clip: Clip) => void;
   onClipRazorHover: (e: React.PointerEvent<HTMLDivElement>, clip: Clip) => void;
   onClipDoubleClick: (start: number) => void;
   onClipSelect: (id: string | null, additive?: boolean) => void;
@@ -477,6 +639,12 @@ const TimelineLanes = React.memo(function TimelineLanes({
     if (selected) s.add(selected);
     return s;
   }, [selectedIds, selected]);
+
+  const multiDragSet = useMemo(
+    () => (drag?.multiIds?.length ? new Set(drag.multiIds) : null),
+    [drag?.multiIds],
+  );
+
   return (
     <>
       {rows.map((track) => {
@@ -506,7 +674,22 @@ const TimelineLanes = React.memo(function TimelineLanes({
               }}
             >
               {track.clips.map((c) => {
-                const clip = drag?.id === c.id ? { ...c, ...drag } : c;
+                const isPrimaryDragged = drag?.id === c.id;
+                const isMultiCompanionDragged = Boolean(!isPrimaryDragged && multiDragSet?.has(c.id));
+                const clip = isPrimaryDragged
+                  ? {
+                      ...c,
+                      start: drag!.start,
+                      duration: drag!.duration,
+                      sourceIn: drag!.sourceIn,
+                    }
+                  : isMultiCompanionDragged
+                    ? {
+                        ...c,
+                        start: Math.max(0, c.start + (drag?.deltaFrames || 0)),
+                      }
+                    : c;
+
                 const asset = c.assetId ? assetsById.get(c.assetId) : undefined;
                 const clipPxWidth = (clip.duration / totalFrames) * contentWidth;
                 const waveBars = Math.max(24, Math.min(120, Math.round(clipPxWidth / 4)));
@@ -514,19 +697,47 @@ const TimelineLanes = React.memo(function TimelineLanes({
                 const trMeta = c.transitionIn
                   ? BUILT_IN_TRANSITIONS.find((x) => x.id === c.transitionIn?.type)
                   : undefined;
-                const isSelected = selectedSet.has(c.id);
+                const isMarqueeHit = Boolean(marqueeHitIds?.has(c.id));
+                const isSelected = selectedSet.has(c.id) || isMarqueeHit;
                 const isPrimarySelected = selected === c.id;
                 const kfFrames = c.keyframes ? listAllKeyframeFrames(c) : [];
                 const isCurveOpen = curveClip?.id === c.id;
 
+                const isAudioCapable = c.kind === 'audio' || (c.kind === 'video' && asset?.hasAudio !== false);
+                const fadeInSec =
+                  fadeDrag?.clipId === c.id && fadeDrag.edge === 'in'
+                    ? fadeDrag.seconds
+                    : c.props.fadeIn !== undefined
+                      ? Math.max(0, Number(c.props.fadeIn))
+                      : 0;
+                const fadeOutSec =
+                  fadeDrag?.clipId === c.id && fadeDrag.edge === 'out'
+                    ? fadeDrag.seconds
+                    : c.props.fadeOut !== undefined
+                      ? Math.max(0, Number(c.props.fadeOut))
+                      : 0;
+                const clipSec = Math.max(0.01, clip.duration / Math.max(1, fps));
+                const fadeInPct = Math.max(0, Math.min(95, (fadeInSec / clipSec) * 100));
+                const fadeOutPct = Math.max(0, Math.min(95, (fadeOutSec / clipSec) * 100));
+                const showFadeCurve = isAudioCapable && (fadeInSec > 0.005 || fadeOutSec > 0.005);
+                const showFadeHandles =
+                  isAudioCapable && isSelected && !c.locked && toolMode === 'select' && clipPxWidth > 36;
+
+                const playbackRate = Number(c.props.playbackRate ?? 1);
+                const showSpeedBadge =
+                  Number.isFinite(playbackRate) && Math.abs(playbackRate - 1) > 0.01 && clipPxWidth > 42;
+                const showFreezeBadge = c.props.freezeFrame !== undefined && clipPxWidth > 42;
+                const isFadeDraggingThis = fadeDrag?.clipId === c.id;
+
                 return (
                   <div
                     key={c.id}
+                    data-clip-id={c.id}
                     role="button"
                     tabIndex={0}
                     aria-label={`片段 ${c.name}`}
                     aria-pressed={isSelected}
-                    className={`timeline-clip ${c.kind} ${isSelected ? 'selected' : ''} ${c.locked ? 'locked' : ''} ${asset?.offline ? 'offline' : ''} ${drag?.id === c.id ? 'dragging' : ''}`}
+                    className={`timeline-clip ${c.kind} ${isSelected ? 'selected' : ''} ${c.locked ? 'locked' : ''} ${asset?.offline ? 'offline' : ''} ${isPrimaryDragged || isMultiCompanionDragged ? 'dragging' : ''}`}
                     style={{
                       left: `${(clip.start / totalFrames) * 100}%`,
                       width: `${(clip.duration / totalFrames) * 100}%`,
@@ -535,6 +746,7 @@ const TimelineLanes = React.memo(function TimelineLanes({
                     onPointerMove={(e) => {
                       if (toolMode === 'razor') onClipRazorHover(e, c);
                     }}
+                    onContextMenu={(e) => onClipContextMenu(e, c)}
                     onDoubleClick={() => onClipDoubleClick(c.start)}
                     onDragOver={(e) => {
                       if (
@@ -584,6 +796,16 @@ const TimelineLanes = React.memo(function TimelineLanes({
                       ) : null}
                       {c.muted && <VolumeX size={10} aria-label="片段已静音" />}
                       <span>{c.name}</span>
+                      {showFreezeBadge && (
+                        <em className="clip-meta-pill freeze" title="定格帧片段">
+                          定格
+                        </em>
+                      )}
+                      {showSpeedBadge && (
+                        <em className="clip-meta-pill speed" title={`播放速度 ${formatRateBadge(playbackRate)}`}>
+                          {formatRateBadge(playbackRate)}
+                        </em>
+                      )}
                       {(kfFrames.length > 0 || isPrimarySelected) && clipPxWidth > 54 && (
                         <button
                           type="button"
@@ -623,12 +845,85 @@ const TimelineLanes = React.memo(function TimelineLanes({
                         isVideo={c.kind === 'video'}
                       />
                     )}
-                    {drag?.id === c.id && (
+                    {showFadeCurve && (
+                      <svg
+                        className="clip-fade-curve"
+                        viewBox="0 0 100 100"
+                        preserveAspectRatio="none"
+                        aria-hidden="true"
+                      >
+                        {fadeInPct > 0.1 && (
+                          <>
+                            <polygon
+                              points={`0,0 ${fadeInPct.toFixed(2)},0 0,100`}
+                              fill="rgba(0, 0, 0, 0.38)"
+                            />
+                            <line
+                              x1="0"
+                              y1="100"
+                              x2={fadeInPct.toFixed(2)}
+                              y2="0"
+                              stroke="rgba(255, 255, 255, 0.65)"
+                              strokeWidth="1.4"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          </>
+                        )}
+                        {fadeOutPct > 0.1 && (
+                          <>
+                            <polygon
+                              points={`${(100 - fadeOutPct).toFixed(2)},0 100,0 100,100`}
+                              fill="rgba(0, 0, 0, 0.38)"
+                            />
+                            <line
+                              x1={(100 - fadeOutPct).toFixed(2)}
+                              y1="0"
+                              x2="100"
+                              y2="100"
+                              stroke="rgba(255, 255, 255, 0.65)"
+                              strokeWidth="1.4"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          </>
+                        )}
+                      </svg>
+                    )}
+                    {showFadeHandles && (
+                      <>
+                        <div
+                          className="clip-fade-handle in"
+                          style={{ left: `calc(${fadeInPct.toFixed(2)}% + 4px)` }}
+                          title={`音频淡入：${fadeInSec.toFixed(2)}s（左右拖拽调整）`}
+                          onPointerDown={(e) => onClipFadeDragStart(e, c, 'in')}
+                        />
+                        <div
+                          className="clip-fade-handle out"
+                          style={{ right: `calc(${fadeOutPct.toFixed(2)}% + 4px)` }}
+                          title={`音频淡出：${fadeOutSec.toFixed(2)}s（左右拖拽调整）`}
+                          onPointerDown={(e) => onClipFadeDragStart(e, c, 'out')}
+                        />
+                      </>
+                    )}
+                    {isPrimaryDragged && (
                       <div className="clip-drag-hud">
-                        {timecodeFrames(clip.start, fps)} · {(clip.duration / fps).toFixed(2)}s
-                        {clip.kind !== 'title' && clip.kind !== 'caption' && clip.kind !== 'image'
-                          ? ` · 源 ${timecodeFrames(clip.sourceIn, fps)}`
-                          : ''}
+                        {drag!.mode === 'slip' ? (
+                          <>滑移源入点 · {timecodeFrames(clip.sourceIn, fps)}</>
+                        ) : (
+                          <>
+                            {drag!.multiIds && drag!.multiIds.length > 1
+                              ? `联动 ${drag!.multiIds.length} 段 · `
+                              : ''}
+                            {timecodeFrames(clip.start, fps)} · {(clip.duration / fps).toFixed(2)}s
+                            {clip.kind !== 'title' && clip.kind !== 'caption' && clip.kind !== 'image'
+                              ? ` · 源 ${timecodeFrames(clip.sourceIn, fps)}`
+                              : ''}
+                          </>
+                        )}
+                      </div>
+                    )}
+                    {isFadeDraggingThis && (
+                      <div className="clip-drag-hud">
+                        {fadeDrag!.edge === 'in' ? '淡入' : '淡出'} {fadeDrag!.seconds.toFixed(2)}s
                       </div>
                     )}
                     {isPrimarySelected && !c.locked && toolMode === 'select' && (
@@ -694,6 +989,7 @@ export const Timeline = React.memo(function Timeline({
   selected,
   selectedIds = [],
   onSelect,
+  onSelectMany,
   onSeek,
   onEndScrub,
   onEdit,
@@ -705,37 +1001,37 @@ export const Timeline = React.memo(function Timeline({
   toolMode = 'select',
   curveClipId,
   onToggleCurveClip,
-}: {
-  project: Project;
-  sequence: Sequence;
-  playheadClock?: PlayheadClock;
-  frame?: number;
-  selected: string | null;
-  selectedIds?: string[];
-  onSelect: (id: string | null, additive?: boolean) => void;
-  onSeek: (frame: number, options?: { scrubbing?: boolean }) => void;
-  onEndScrub?: (frame: number) => void;
-  onEdit: (name: string, operations: EditOperation[]) => void;
-  onAssetDrop: (id: string, frame: number, targetTrack?: { track: Track; trackId: string; layer: number }) => void;
-  mediaOrigin: string;
-  zoom: number;
-  onZoomChange?: (nextZoom: number) => void;
-  snap: boolean;
-  toolMode?: 'select' | 'razor';
-  curveClipId?: string | null;
-  onToggleCurveClip?: (clipId: string | null) => void;
-}) {
+  onRequestFreezeFrame,
+  onCopyAttributes,
+  onPasteAttributes,
+  hasCopiedAttributes,
+  onDetachAudio,
+  onSaveAsAsset,
+  onAddMarkerAt,
+  onEditMarker,
+  onDeleteMarker,
+  autoRipple = false,
+}: TimelineProps) {
   const cleanup = useRef<(() => void) | null>(null);
   const overflowRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const labels = useRef<HTMLDivElement>(null);
   const playheadElRef = useRef<HTMLDivElement>(null);
+  const suppressBlankClickRef = useRef(false);
   const frameRef = useRef(playheadClock ? playheadClock.get() : frame);
   if (!playheadClock) frameRef.current = frame;
+
   const [viewportWidth, setViewportWidth] = useState(960);
   const [razorPreview, setRazorPreview] = useState<{ frame: number; clipId: string } | null>(null);
   const [localCurveClipId, setLocalCurveClipId] = useState<string | null>(null);
   const [curveProp, setCurveProp] = useState<KeyframeProperty>('opacity');
   const [curveSelectedFrame, setCurveSelectedFrame] = useState<number | null>(null);
+  const [drag, setDrag] = useState<TimelineDragState | null>(null);
+  const [fadeDrag, setFadeDrag] = useState<FadeDragState | null>(null);
+  const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
+  const [marqueeHitIds, setMarqueeHitIds] = useState<Set<string> | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [localCopiedAttrs, setLocalCopiedAttrs] = useState<CopiedClipAttributes | null>(null);
 
   const activeCurveClipId = curveClipId !== undefined ? curveClipId : localCurveClipId;
   const setActiveCurveClipId = useCallback(
@@ -756,6 +1052,25 @@ export const Timeline = React.memo(function Timeline({
     setCurveProp(defaultCurvePropertyForClip(curveClip));
     setCurveSelectedFrame(null);
   }, [curveClip?.id]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement)?.closest('.tl-context-menu')) setContextMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    const close = () => setContextMenu(null);
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', close);
+    };
+  }, [contextMenu]);
 
   const handleToggleCurveForClip = useCallback(
     (clipId: string) => {
@@ -786,6 +1101,13 @@ export const Timeline = React.memo(function Timeline({
     [soloSet, allTracks],
   );
   const assetsById = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project.assets]);
+  const markers = useMemo(() => sequence.markers || [], [sequence.markers]);
+
+  const activeSelectionIds = useMemo(() => {
+    const set = new Set(selectedIds);
+    if (selected) set.add(selected);
+    return [...set];
+  }, [selectedIds, selected]);
 
   const rows: LaneRow[] = useMemo(() => {
     return allTracks.flatMap((trackDef) => {
@@ -873,15 +1195,6 @@ export const Timeline = React.memo(function Timeline({
     el.scrollLeft = nextScroll;
     lastScrollLeftRef.current = nextScroll;
   }, [pxPerSec, sequence.id]);
-
-  const [drag, setDrag] = useState<{
-    id: string;
-    start: number;
-    duration: number;
-    sourceIn: number;
-    snapFrame?: number;
-    targetTrackId?: string;
-  } | null>(null);
 
   const at = useCallback(
     (e: { clientX: number }, target: HTMLElement) => {
@@ -1065,9 +1378,64 @@ export const Timeline = React.memo(function Timeline({
     [sequence.fps, sequence.id, onEdit, onSelect],
   );
 
+  // Direct fade-in / fade-out corner handle drag on audio & video clips
+  const handleClipFadeDragStart = useCallback(
+    (e: React.PointerEvent<HTMLElement>, clip: Clip, edge: 'in' | 'out') => {
+      if (e.button !== 0 || clip.locked) return;
+      e.stopPropagation();
+      const clipEl = e.currentTarget.closest('.timeline-clip') as HTMLElement | null;
+      if (!clipEl) return;
+      const rect = clipEl.getBoundingClientRect();
+      const clipSec = Math.max(0.05, clip.duration / Math.max(1, sequence.fps));
+      const otherSec = Math.max(0, Number(edge === 'in' ? clip.props.fadeOut ?? 0 : clip.props.fadeIn ?? 0));
+      const maxEdgeSec = Math.max(0, clipSec - otherSec);
+      const origSec = Math.max(0, Number(edge === 'in' ? clip.props.fadeIn ?? 0 : clip.props.fadeOut ?? 0));
+      let nextSec = origSec;
+
+      cleanup.current?.();
+      cleanup.current = pointerDrag(
+        e,
+        (cx) => {
+          const frac =
+            edge === 'in'
+              ? (cx - rect.left) / Math.max(1, rect.width)
+              : (rect.right - cx) / Math.max(1, rect.width);
+          const raw = Math.max(0, Math.min(maxEdgeSec, frac * clipSec));
+          nextSec = Math.round(raw * 20) / 20;
+          setFadeDrag({ clipId: clip.id, edge, seconds: nextSec });
+        },
+        () => {
+          cleanup.current = null;
+          setFadeDrag(null);
+          if (Math.abs(nextSec - origSec) >= 0.01) {
+            onEdit(
+              edge === 'in'
+                ? `调整「${clip.name}」淡入 ${nextSec.toFixed(2)}s`
+                : `调整「${clip.name}」淡出 ${nextSec.toFixed(2)}s`,
+              [
+                {
+                  type: 'updateClip',
+                  sequenceId: sequence.id,
+                  clipId: clip.id,
+                  changes: { props: edge === 'in' ? { fadeIn: nextSec } : { fadeOut: nextSec } },
+                },
+              ],
+            );
+          }
+        },
+        'ew-resize',
+      );
+    },
+    [sequence.fps, sequence.id, onEdit],
+  );
+
+  // Clip move, multi-clip sync move, trim in/out, and Alt+drag Slip trim
   const begin = useCallback(
     (e: React.PointerEvent<HTMLElement>, clip: Clip, mode: 'move' | 'in' | 'out') => {
+      if (e.button !== 0) return;
       e.stopPropagation();
+      setContextMenu(null);
+
       const lane = e.currentTarget.parentElement?.classList.contains('lane')
         ? e.currentTarget.parentElement
         : (e.currentTarget.closest('.lane') as HTMLElement);
@@ -1088,23 +1456,59 @@ export const Timeline = React.memo(function Timeline({
         return;
       }
 
-      onSelect(clip.id, false);
+      const isSlip =
+        mode === 'move' &&
+        e.altKey &&
+        (clip.kind === 'video' || clip.kind === 'audio') &&
+        Boolean(clip.assetId) &&
+        clip.props.freezeFrame === undefined;
+
+      const isMultiMove =
+        mode === 'move' &&
+        !isSlip &&
+        activeSelectionIds.length > 1 &&
+        activeSelectionIds.includes(clip.id);
+
+      if (!isMultiMove) {
+        onSelect(clip.id, false);
+      }
+
       if (clip.locked || !lane) return;
+
+      const movingMultiClips = isMultiMove
+        ? sequence.clips.filter((c) => activeSelectionIds.includes(c.id) && !c.locked)
+        : [];
+      const movingIdSet = new Set(isMultiMove ? movingMultiClips.map((c) => c.id) : [clip.id]);
+      const minMultiDelta = isMultiMove
+        ? -Math.min(...movingMultiClips.map((c) => c.start))
+        : -clip.start;
+
       const width = Math.max(1, lane.getBoundingClientRect().width);
       const origin = e.clientX;
       const origTrackDef = findTrackForClip(clip, allTracks);
-      let current = {
+      const effectiveMode: 'move' | 'in' | 'out' | 'slip' = isSlip ? 'slip' : mode;
+
+      let current: TimelineDragState = {
         id: clip.id,
+        mode: effectiveMode,
         start: clip.start,
         duration: clip.duration,
         sourceIn: clip.sourceIn,
-        snapFrame: undefined as number | undefined,
+        deltaFrames: 0,
+        multiIds: isMultiMove ? [...movingIdSet] : undefined,
+        snapFrame: undefined,
         targetTrackId: origTrackDef?.id,
       };
+
       const points = [
         0,
         frameRef.current,
-        ...sequence.clips.filter((c) => c.id !== clip.id).flatMap((c) => [c.start, c.start + c.duration]),
+        ...sequence.clips
+          .filter((c) => !movingIdSet.has(c.id))
+          .flatMap((c) => [c.start, c.start + c.duration]),
+        ...(sequence.markers || []).map((m) => m.frame),
+        ...(sequence.inFrame != null ? [sequence.inFrame] : []),
+        ...(sequence.outFrame != null ? [sequence.outFrame] : []),
       ];
       const snapToleranceFrames = Math.max(1, Math.round((totalFrames / width) * 8));
       const findSnap = (candidate: number) => {
@@ -1122,10 +1526,14 @@ export const Timeline = React.memo(function Timeline({
       };
 
       const asset = assetsById.get(clip.assetId || '');
+      const rate =
+        Number(clip.props.playbackRate ?? 1) > 0
+          ? Math.max(0.25, Math.min(4, Number(clip.props.playbackRate ?? 1)))
+          : 1;
       const max = asset && asset.kind !== 'image' ? Math.floor(asset.duration * sequence.fps) : Infinity;
 
       const detectHoveredTrackId = (clientY: number): string | undefined => {
-        if (mode !== 'move' || !overflowRef.current) return origTrackDef?.id;
+        if (effectiveMode !== 'move' || !overflowRef.current) return origTrackDef?.id;
         const laneEls = overflowRef.current.querySelectorAll<HTMLElement>('.lane[data-track-id]');
         for (const el of laneEls) {
           const r = el.getBoundingClientRect();
@@ -1141,27 +1549,41 @@ export const Timeline = React.memo(function Timeline({
         return origTrackDef?.id;
       };
 
-      const move = (clientX: number, clientY: number) => {
-        const delta = Math.round(((clientX - origin) / width) * totalFrames);
-        let start = clip.start,
-          dur = clip.duration,
-          sourceIn = clip.sourceIn,
-          snapFrame: number | undefined;
+      let hasDragged = false;
 
-        if (mode === 'move') {
-          start = Math.max(0, clip.start + delta);
+      const move = (clientX: number, clientY: number) => {
+        if (Math.abs(clientX - origin) > 2) hasDragged = true;
+        const delta = Math.round(((clientX - origin) / width) * totalFrames);
+        let start = clip.start;
+        let dur = clip.duration;
+        let sourceIn = clip.sourceIn;
+        let appliedDelta = 0;
+        let snapFrame: number | undefined;
+
+        if (effectiveMode === 'slip') {
+          const maxSourceIn = Number.isFinite(max)
+            ? Math.max(0, max - Math.round(clip.duration * rate))
+            : Infinity;
+          sourceIn = Math.max(0, Math.min(maxSourceIn, clip.sourceIn - Math.round(delta * rate)));
+        } else if (effectiveMode === 'move') {
+          const clampedDelta = Math.max(minMultiDelta, delta);
+          start = Math.max(0, clip.start + clampedDelta);
           const snapStart = findSnap(start);
           const snapEnd = findSnap(start + dur);
-          if (snapStart !== undefined) {
+          if (snapStart !== undefined && snapStart - clip.start >= minMultiDelta) {
             start = snapStart;
             snapFrame = snapStart;
-          } else if (snapEnd !== undefined && snapEnd - dur >= 0) {
+          } else if (snapEnd !== undefined && snapEnd - dur - clip.start >= minMultiDelta) {
             start = snapEnd - dur;
             snapFrame = snapEnd;
           }
-        } else if (mode === 'in') {
-          const minDelta = clip.kind === 'image' || !clip.assetId ? -clip.start : -Math.min(clip.start, clip.sourceIn);
-          let d = Math.max(minDelta, Math.min(delta, clip.duration - 1));
+          appliedDelta = start - clip.start;
+        } else if (effectiveMode === 'in') {
+          const minDelta =
+            clip.kind === 'image' || !clip.assetId || clip.props.freezeFrame !== undefined
+              ? -clip.start
+              : -Math.min(clip.start, Math.floor(clip.sourceIn / rate));
+          const d = Math.max(minDelta, Math.min(delta, clip.duration - 1));
           let candidateStart = clip.start + d;
           const snapped = findSnap(candidateStart);
           if (snapped !== undefined) {
@@ -1173,10 +1595,18 @@ export const Timeline = React.memo(function Timeline({
           }
           start = Math.max(0, candidateStart);
           const actualShift = start - clip.start;
-          sourceIn = clip.kind === 'image' || !clip.assetId ? 0 : clip.sourceIn + actualShift;
+          sourceIn =
+            clip.kind === 'image' || !clip.assetId
+              ? 0
+              : clip.props.freezeFrame !== undefined
+                ? clip.sourceIn
+                : Math.max(0, clip.sourceIn + Math.round(actualShift * rate));
           dur = clip.duration - actualShift;
-        } else if (mode === 'out') {
-          const maxDur = Number.isFinite(max) ? Math.max(1, max - clip.sourceIn) : Infinity;
+        } else if (effectiveMode === 'out') {
+          const maxDur =
+            Number.isFinite(max) && clip.props.freezeFrame === undefined
+              ? Math.max(1, Math.floor((max - clip.sourceIn) / rate))
+              : Infinity;
           let candidateDur = Math.max(1, Math.min(clip.duration + delta, maxDur));
           const snappedEnd = findSnap(clip.start + candidateDur);
           if (snappedEnd !== undefined) {
@@ -1188,17 +1618,62 @@ export const Timeline = React.memo(function Timeline({
           }
           dur = candidateDur;
         }
+
         const targetTrackId = detectHoveredTrackId(clientY);
-        current = { id: clip.id, start, duration: dur, sourceIn, snapFrame, targetTrackId };
+        current = {
+          id: clip.id,
+          mode: effectiveMode,
+          start,
+          duration: dur,
+          sourceIn,
+          deltaFrames: appliedDelta,
+          multiIds: isMultiMove ? [...movingIdSet] : undefined,
+          snapFrame,
+          targetTrackId,
+        };
         setDrag(current);
       };
 
       const up = () => {
+        cleanup.current = null;
         setDrag(null);
         const targetDef = current.targetTrackId
           ? allTracks.find((t) => t.id === current.targetTrackId)
           : undefined;
         const trackChanged = Boolean(targetDef && origTrackDef && targetDef.id !== origTrackDef.id);
+
+        if (effectiveMode === 'slip') {
+          if (current.sourceIn !== clip.sourceIn) {
+            onEdit(`滑移源入点「${clip.name}」`, [
+              {
+                type: 'updateClip',
+                sequenceId: sequence.id,
+                clipId: clip.id,
+                changes: { sourceIn: current.sourceIn },
+              },
+            ]);
+          }
+          return;
+        }
+
+        if (isMultiMove) {
+          if (current.deltaFrames !== 0 || trackChanged) {
+            const targetTrackByClipId: Record<string, TimelineTrackDef> | undefined =
+              trackChanged && targetDef ? { [clip.id]: targetDef } : undefined;
+            const ops = moveSelectedClipsOperations(sequence, [...movingIdSet], current.deltaFrames, {
+              targetTrackByClipId,
+              autoRipple,
+            });
+            if (ops.length > 0) {
+              onEdit(`移动 ${movingIdSet.size} 个片段`, ops);
+            }
+          } else if (!hasDragged) {
+            if (onSelectMany) onSelectMany(activeSelectionIds, clip.id);
+            else onSelect(clip.id, false);
+          }
+          return;
+        }
+
         if (
           current.start !== clip.start ||
           current.duration !== clip.duration ||
@@ -1231,9 +1706,148 @@ export const Timeline = React.memo(function Timeline({
       };
 
       cleanup.current?.();
-      cleanup.current = pointerDrag(e, move, up, mode === 'move' ? 'grabbing' : 'ew-resize');
+      cleanup.current = pointerDrag(
+        e,
+        move,
+        up,
+        effectiveMode === 'slip' ? 'ew-resize' : effectiveMode === 'move' ? 'grabbing' : 'ew-resize',
+      );
     },
-    [toolMode, sequence, allTracks, totalFrames, snap, assetsById, at, onSelect, onEdit],
+    [
+      toolMode,
+      activeSelectionIds,
+      sequence,
+      allTracks,
+      totalFrames,
+      snap,
+      assetsById,
+      autoRipple,
+      at,
+      onSelect,
+      onSelectMany,
+      onEdit,
+    ],
+  );
+
+  // Marquee box selection on empty timeline space
+  const handleContentPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || toolMode !== 'select') return;
+      const target = e.target as HTMLElement;
+      if (
+        target.closest(
+          '.timeline-clip, .ruler, .timeline-curve-lane, .tl-marker, .tl-context-menu, button, input, select',
+        )
+      ) {
+        return;
+      }
+      const contentEl = contentRef.current;
+      if (!contentEl) return;
+
+      const startClientX = e.clientX;
+      const startClientY = e.clientY;
+      let activeMarquee = false;
+      let latestHits: string[] = [];
+
+      const computeHits = (mx: number, my: number) => {
+        const contentRect = contentEl.getBoundingClientRect();
+        const x1 = Math.min(startClientX, mx);
+        const y1 = Math.min(startClientY, my);
+        const x2 = Math.max(startClientX, mx);
+        const y2 = Math.max(startClientY, my);
+
+        const rect: MarqueeRect = {
+          left: Math.max(0, x1 - contentRect.left),
+          top: Math.max(0, y1 - contentRect.top),
+          width: Math.max(1, x2 - x1),
+          height: Math.max(1, y2 - y1),
+        };
+        setMarquee(rect);
+
+        const clipEls = contentEl.querySelectorAll<HTMLElement>('.timeline-clip[data-clip-id]');
+        const hits: string[] = [];
+        for (const el of clipEls) {
+          const r = el.getBoundingClientRect();
+          if (r.right >= x1 && r.left <= x2 && r.bottom >= y1 && r.top <= y2) {
+            const cid = el.dataset.clipId;
+            if (cid) hits.push(cid);
+          }
+        }
+        latestHits = hits;
+        setMarqueeHitIds(new Set(hits));
+      };
+
+      cleanup.current?.();
+      cleanup.current = pointerDrag(
+        e,
+        (mx, my) => {
+          if (!activeMarquee && Math.hypot(mx - startClientX, my - startClientY) > 4) {
+            activeMarquee = true;
+          }
+          if (activeMarquee) {
+            computeHits(mx, my);
+          }
+        },
+        () => {
+          cleanup.current = null;
+          setMarquee(null);
+          setMarqueeHitIds(null);
+          if (activeMarquee) {
+            suppressBlankClickRef.current = true;
+            window.setTimeout(() => {
+              suppressBlankClickRef.current = false;
+            }, 0);
+            if (onSelectMany) {
+              onSelectMany(latestHits, latestHits[0] || null);
+            } else {
+              onSelect(latestHits[0] || null, false);
+            }
+          }
+        },
+        'crosshair',
+      );
+    },
+    [toolMode, onSelect, onSelectMany],
+  );
+
+  // Context menus for Clips, Ruler & Markers
+  const handleClipContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>, clip: Clip) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!activeSelectionIds.includes(clip.id)) {
+        onSelect(clip.id, false);
+      }
+      setContextMenu({ kind: 'clip', x: e.clientX, y: e.clientY, clip });
+    },
+    [activeSelectionIds, onSelect],
+  );
+
+  const handleRulerContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetFrame = Math.min(totalFrames - 1, at(e, e.currentTarget));
+      setContextMenu({ kind: 'ruler', x: e.clientX, y: e.clientY, frame: targetFrame });
+    },
+    [totalFrames, at],
+  );
+
+  const handleMarkerContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>, marker: TimelineMarker) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setContextMenu({ kind: 'ruler', x: e.clientX, y: e.clientY, frame: marker.frame, marker });
+    },
+    [],
+  );
+
+  const handleMarkerDoubleClick = useCallback(
+    (marker: TimelineMarker) => {
+      if (onEditMarker) onEditMarker(marker);
+      else onSeek(marker.frame);
+    },
+    [onEditMarker, onSeek],
   );
 
   const stepSec = useMemo(
@@ -1252,6 +1866,8 @@ export const Timeline = React.memo(function Timeline({
 
   const startScrub = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      setContextMenu(null);
       const target = e.currentTarget;
       const initial = Math.min(duration - 1, at(e, target));
       onSeek(initial, { scrubbing: true });
@@ -1260,6 +1876,7 @@ export const Timeline = React.memo(function Timeline({
         e,
         (clientX) => onSeek(Math.min(duration - 1, at({ clientX }, target)), { scrubbing: true }),
         (clientX) => {
+          cleanup.current = null;
           const finalFrame = Math.min(duration - 1, at({ clientX }, target));
           if (onEndScrub) onEndScrub(finalFrame);
           else onSeek(finalFrame, { scrubbing: false });
@@ -1272,6 +1889,7 @@ export const Timeline = React.memo(function Timeline({
 
   const handleLaneClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      if (suppressBlankClickRef.current) return;
       if (e.target === e.currentTarget) {
         onSelect(null);
         const f = Math.min(duration - 1, at(e, e.currentTarget));
@@ -1306,6 +1924,377 @@ export const Timeline = React.memo(function Timeline({
     },
     [at],
   );
+
+  const hasIO = sequence.inFrame != null || sequence.outFrame != null;
+  const ioStart = Math.min(
+    sequence.inFrame != null ? Math.max(0, sequence.inFrame) : 0,
+    sequence.outFrame != null ? Math.min(totalFrames, sequence.outFrame) : Math.min(totalFrames, duration),
+  );
+  const ioEnd = Math.max(
+    sequence.inFrame != null ? Math.max(0, sequence.inFrame) : 0,
+    sequence.outFrame != null ? Math.min(totalFrames, sequence.outFrame) : Math.min(totalFrames, duration),
+  );
+
+  const canPasteAttrs = Boolean(hasCopiedAttributes || localCopiedAttrs);
+
+  const renderContextMenu = () => {
+    if (!contextMenu) return null;
+    const menuW = 228;
+    const menuH = contextMenu.kind === 'clip' ? 380 : 185;
+    const left = Math.max(8, Math.min(contextMenu.x, window.innerWidth - menuW - 8));
+    const top = Math.max(8, Math.min(contextMenu.y, window.innerHeight - menuH - 8));
+
+    if (contextMenu.kind === 'ruler') {
+      const { frame: targetFrame, marker } = contextMenu;
+      return (
+        <div
+          className="tl-context-menu"
+          role="menu"
+          aria-label="时间线标尺菜单"
+          style={{ left, top }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              if (onAddMarkerAt) {
+                onAddMarkerAt(targetFrame);
+              } else {
+                onEdit(
+                  `添加标记点 (${timecodeFrames(targetFrame, sequence.fps)})`,
+                  upsertMarkerOperations(sequence, {
+                    frame: targetFrame,
+                    label: `标记 ${markers.length + 1}`,
+                    color: '#f59e0b',
+                  }),
+                );
+              }
+            }}
+          >
+            <Flag size={12} />
+            <span>在 {timecodeFrames(targetFrame, sequence.fps)} 添加标记</span>
+            <kbd>M</kbd>
+          </button>
+          {marker && onEditMarker && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setContextMenu(null);
+                onEditMarker(marker);
+              }}
+            >
+              <Flag size={12} />
+              <span>编辑标记「{marker.label}」</span>
+            </button>
+          )}
+          {marker && (
+            <button
+              type="button"
+              role="menuitem"
+              className="danger"
+              onClick={() => {
+                setContextMenu(null);
+                if (onDeleteMarker) {
+                  onDeleteMarker(marker.id);
+                } else {
+                  const ops = removeMarkerOperations(sequence, marker.id);
+                  if (ops.length) onEdit(`删除标记「${marker.label}」`, ops);
+                }
+              }}
+            >
+              <Trash2 size={12} />
+              <span>删除标记「{marker.label}」</span>
+            </button>
+          )}
+          <div className="tl-ctx-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              onEdit(`设置入点 ${timecodeFrames(targetFrame, sequence.fps)}`, [
+                { type: 'updateSequence', sequenceId: sequence.id, changes: { inFrame: targetFrame } },
+              ]);
+            }}
+          >
+            <ArrowLeftToLine size={12} />
+            <span>设此处为入点 (In)</span>
+            <kbd>I</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              onEdit(`设置出点 ${timecodeFrames(targetFrame, sequence.fps)}`, [
+                { type: 'updateSequence', sequenceId: sequence.id, changes: { outFrame: targetFrame } },
+              ]);
+            }}
+          >
+            <ArrowRightToLine size={12} />
+            <span>设此处为出点 (Out)</span>
+            <kbd>O</kbd>
+          </button>
+          {hasIO && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setContextMenu(null);
+                onEdit('清除 I/O 入出点区间', [
+                  {
+                    type: 'updateSequence',
+                    sequenceId: sequence.id,
+                    changes: { inFrame: null, outFrame: null },
+                  },
+                ]);
+              }}
+            >
+              <X size={12} />
+              <span>清除 I/O 区间</span>
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    const clip = sequence.clips.find((c) => c.id === contextMenu.clip.id) || contextMenu.clip;
+    const curFrame = playheadClock ? playheadClock.get() : frameRef.current;
+    const playheadInside = curFrame > clip.start && curFrame < clip.start + clip.duration;
+    const targetIds = activeSelectionIds.includes(clip.id) ? activeSelectionIds : [clip.id];
+    const isCurveOpen = curveClip?.id === clip.id;
+
+    return (
+      <div
+        className="tl-context-menu"
+        role="menu"
+        aria-label={`片段 ${clip.name} 菜单`}
+        style={{ left, top }}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          disabled={clip.locked || !playheadInside}
+          onClick={() => {
+            setContextMenu(null);
+            if (!clip.locked && playheadInside) {
+              onEdit('在播放头分割片段', splitOperations(sequence, clip, curFrame));
+            }
+          }}
+        >
+          <Scissors size={12} />
+          <span>在播放头分割</span>
+          <kbd>⌘B</kbd>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          disabled={clip.locked || !playheadInside}
+          onClick={() => {
+            setContextMenu(null);
+            const ops = rippleTrimToPlayheadOperations(sequence, clip, curFrame, 'start');
+            if (ops.length) onEdit(`左裁至播放头「${clip.name}」`, ops);
+          }}
+        >
+          <ArrowLeftToLine size={12} />
+          <span>左裁至播放头</span>
+          <kbd>Q</kbd>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          disabled={clip.locked || !playheadInside}
+          onClick={() => {
+            setContextMenu(null);
+            const ops = rippleTrimToPlayheadOperations(sequence, clip, curFrame, 'end');
+            if (ops.length) onEdit(`右裁至播放头「${clip.name}」`, ops);
+          }}
+        >
+          <ArrowRightToLine size={12} />
+          <span>右裁至播放头</span>
+          <kbd>W</kbd>
+        </button>
+        {clip.kind === 'video' && (
+          <button
+            type="button"
+            role="menuitem"
+            disabled={clip.locked || !clip.assetId}
+            onClick={() => {
+              setContextMenu(null);
+              if (onRequestFreezeFrame) {
+                onRequestFreezeFrame(clip);
+              } else {
+                const { operations, freezeClipId } = freezeFrameOperations(sequence, clip, curFrame);
+                if (operations.length) {
+                  onEdit(`创建定格帧「${clip.name}」`, operations);
+                  onSelect(freezeClipId, false);
+                }
+              }
+            }}
+          >
+            <Snowflake size={12} />
+            <span>定格当前帧</span>
+            <kbd>F</kbd>
+          </button>
+        )}
+        {clip.kind === 'video' && clip.assetId && (
+          <button
+            type="button"
+            role="menuitem"
+            disabled={clip.locked}
+            onClick={() => {
+              setContextMenu(null);
+              if (onDetachAudio) {
+                onDetachAudio(clip);
+              } else {
+                const { operations, audioClipId } = detachAudioFromClipOperations(sequence, clip);
+                onEdit(`分离音画「${clip.name}」`, operations);
+                onSelect(audioClipId, false);
+              }
+            }}
+          >
+            <Unlink size={12} />
+            <span>分离音画 J/L Cut</span>
+          </button>
+        )}
+        <div className="tl-ctx-sep" />
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setContextMenu(null);
+            setLocalCopiedAttrs(extractClipAttributes(clip));
+            onCopyAttributes?.(clip);
+          }}
+        >
+          <Copy size={12} />
+          <span>复制属性</span>
+          <kbd>⌘⇧C</kbd>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          disabled={!canPasteAttrs}
+          onClick={() => {
+            setContextMenu(null);
+            if (onPasteAttributes) {
+              onPasteAttributes(targetIds);
+            } else if (localCopiedAttrs) {
+              const ops = pasteClipAttributesOperations(
+                sequence,
+                targetIds,
+                localCopiedAttrs,
+                ALL_PASTE_CATEGORIES,
+              );
+              if (ops.length) onEdit(`粘贴属性至 ${ops.length} 个片段`, ops);
+            }
+          }}
+        >
+          <ClipboardPaste size={12} />
+          <span>粘贴属性{targetIds.length > 1 ? ` (${targetIds.length})` : ''}</span>
+          <kbd>⌘⇧V</kbd>
+        </button>
+        {clip.kind === 'caption' && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              const ops = applyCaptionStyleToTrackOperations(sequence, clip);
+              if (ops.length) onEdit(`统一本轨 ${ops.length} 条字幕样式`, ops);
+            }}
+          >
+            <Wand2 size={12} />
+            <span>样式应用到本轨字幕</span>
+          </button>
+        )}
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setContextMenu(null);
+            handleToggleCurveForClip(clip.id);
+          }}
+        >
+          <Diamond size={12} />
+          <span>{isCurveOpen ? '收起关键帧曲线' : '展开关键帧曲线'}</span>
+        </button>
+        {onSaveAsAsset && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              onSaveAsAsset();
+            }}
+          >
+            <PackagePlus size={12} />
+            <span>存为复合资产</span>
+          </button>
+        )}
+        <div className="tl-ctx-sep" />
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setContextMenu(null);
+            const nextLocked = !clip.locked;
+            onEdit(nextLocked ? `锁定「${clip.name}」` : `解锁「${clip.name}」`, [
+              {
+                type: 'updateClip',
+                sequenceId: sequence.id,
+                clipId: clip.id,
+                changes: { locked: nextLocked },
+              },
+            ]);
+          }}
+        >
+          {clip.locked ? <Unlock size={12} /> : <Lock size={12} />}
+          <span>{clip.locked ? '解锁片段' : '锁定片段'}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          className="danger"
+          disabled={clip.locked}
+          onClick={() => {
+            setContextMenu(null);
+            const ops = deleteClipsWithAutoRippleOperations(sequence, targetIds, true);
+            if (ops.length) {
+              onEdit(targetIds.length > 1 ? `波纹删除 ${targetIds.length} 个片段` : `波纹删除「${clip.name}」`, ops);
+              onSelect(null);
+            }
+          }}
+        >
+          <Trash2 size={12} />
+          <span>波纹删除{targetIds.length > 1 ? ` (${targetIds.length})` : ''}</span>
+          <kbd>⇧⌫</kbd>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          className="danger"
+          disabled={clip.locked}
+          onClick={() => {
+            setContextMenu(null);
+            const ops = deleteClipsWithAutoRippleOperations(sequence, targetIds, false);
+            if (ops.length) {
+              onEdit(targetIds.length > 1 ? `删除 ${targetIds.length} 个片段` : `删除「${clip.name}」`, ops);
+              onSelect(null);
+            }
+          }}
+        >
+          <Trash2 size={12} />
+          <span>删除{targetIds.length > 1 ? ` (${targetIds.length})` : ''}</span>
+          <kbd>⌫</kbd>
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div
@@ -1350,6 +2339,7 @@ export const Timeline = React.memo(function Timeline({
         className={`timeline-overflow ${toolMode === 'razor' ? 'razor-mode' : ''}`}
         ref={overflowRef}
         onClick={(e) => {
+          if (suppressBlankClickRef.current) return;
           if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('timeline-content')) {
             onSelect(null);
           }
@@ -1360,14 +2350,37 @@ export const Timeline = React.memo(function Timeline({
         }}
         onPointerLeave={() => setRazorPreview(null)}
       >
-        <div className="timeline-content" style={{ width: `${contentWidth}px` }}>
+        <div
+          className="timeline-content"
+          ref={contentRef}
+          style={{ width: `${contentWidth}px` }}
+          onPointerDown={handleContentPointerDown}
+        >
           <TimelineRuler
             ticks={ticks}
             totalFrames={totalFrames}
+            duration={duration}
             fps={sequence.fps}
             showFramePrecision={showFramePrecision}
+            markers={markers}
+            inFrame={sequence.inFrame}
+            outFrame={sequence.outFrame}
             onStartScrub={startScrub}
+            onSeekMarker={(f) => onSeek(f, { scrubbing: false })}
+            onDoubleClickMarker={handleMarkerDoubleClick}
+            onMarkerContextMenu={handleMarkerContextMenu}
+            onRulerContextMenu={handleRulerContextMenu}
           />
+          {hasIO && (
+            <div
+              className="tl-io-band"
+              style={{
+                left: `${(ioStart / totalFrames) * 100}%`,
+                width: `${(Math.max(1, ioEnd - ioStart) / totalFrames) * 100}%`,
+              }}
+              aria-hidden="true"
+            />
+          )}
           <TimelineLanes
             rows={rows}
             mutedSet={mutedSet}
@@ -1380,7 +2393,9 @@ export const Timeline = React.memo(function Timeline({
             contentWidth={contentWidth}
             selected={selected}
             selectedIds={selectedIds}
+            marqueeHitIds={marqueeHitIds}
             drag={drag}
+            fadeDrag={fadeDrag}
             toolMode={toolMode}
             mediaOrigin={mediaOrigin}
             curveClip={curveClip}
@@ -1395,12 +2410,37 @@ export const Timeline = React.memo(function Timeline({
             onLaneClick={handleLaneClick}
             onAssetDropAt={handleAssetDropAt}
             onClipDragStart={begin}
+            onClipFadeDragStart={handleClipFadeDragStart}
+            onClipContextMenu={handleClipContextMenu}
             onClipRazorHover={handleClipRazorHover}
             onClipDoubleClick={onSeek}
             onClipSelect={onSelect}
             onApplyTransition={applyTransitionToClip}
             onKeyframeDragStart={handleKeyframeDragStart}
           />
+          {markers.map((m) => (
+            <div
+              key={`line-${m.id}`}
+              className="tl-marker-line"
+              style={{
+                left: `${(Math.min(totalFrames, Math.max(0, m.frame)) / totalFrames) * 100}%`,
+                ['--marker-color' as string]: m.color || '#f59e0b',
+              }}
+              aria-hidden="true"
+            />
+          ))}
+          {marquee && (
+            <div
+              className="tl-marquee"
+              style={{
+                left: marquee.left,
+                top: marquee.top,
+                width: marquee.width,
+                height: marquee.height,
+              }}
+              aria-hidden="true"
+            />
+          )}
           {drag?.snapFrame !== undefined && (
             <div className="snap-guide" style={{ left: `${(drag.snapFrame / totalFrames) * 100}%` }} />
           )}
@@ -1426,6 +2466,7 @@ export const Timeline = React.memo(function Timeline({
           </div>
         </div>
       </div>
+      {renderContextMenu()}
     </div>
   );
 });

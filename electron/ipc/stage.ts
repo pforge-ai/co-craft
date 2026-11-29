@@ -307,7 +307,6 @@ export const stageIpcHandlers: IpcHandlerMap = {
 
     const asset = await importMedia(outPath, target.path);
     asset.name = bakeName;
-    asset.role = 'footage';
     asset.tags = ['3D预演视频', pass === 'depth' ? '深度视频' : '空间运镜驱动'];
     asset.derivedFrom = [
       {
@@ -918,7 +917,6 @@ export const stageIpcHandlers: IpcHandlerMap = {
         await ctx.jobs.wait(job.id);
         const asset = await importMedia(outPath, target.path);
         asset.name = `${shot.shortKey} · ${shot.name} (${shot.durationSec}s 预演视频)`;
-        asset.role = 'footage';
         asset.tags = ['3D镜头素材', '3D预演视频', shot.shortKey];
         asset.derivedFrom = [
           {

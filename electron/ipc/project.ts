@@ -4,6 +4,8 @@ import { dirname, extname, join } from 'node:path';
 import { applyOperations, preflightSequence, uid } from '../../src/core/project';
 import type { EditOperation } from '../../src/core/types';
 import { createDemo } from '../demo';
+import { testMediaStorage } from '../media-storage';
+import type { MediaStorageSettings } from '../../src/core/types';
 import type { IpcHandlerMap } from './types';
 
 export const projectIpcHandlers: IpcHandlerMap = {
@@ -17,6 +19,7 @@ export const projectIpcHandlers: IpcHandlerMap = {
       settings: await ctx.settings.get(),
       jobs: ctx.jobs.jobs,
       studioMedia: ctx.getStudioMedia(),
+      fonts: await ctx.listFonts(),
       previewOrigin: ctx.media.origin,
       version: app.getVersion(),
       skills: await ctx.listSkills(),
@@ -145,6 +148,48 @@ export const projectIpcHandlers: IpcHandlerMap = {
     ctx.emit('settings', s);
     return s;
   },
+  'mediaStorage.test': async (arg, ctx) => {
+    const draft = (arg?.config || arg || {}) as Partial<MediaStorageSettings>;
+    const endpoint = String(draft.endpoint || '').trim().replace(/\/+$/, '');
+    const bucket = String(draft.bucket || '').trim();
+    const accessKeyId = String(draft.accessKeyId || '').trim();
+    if (!endpoint || !/^https?:\/\//i.test(endpoint) || endpoint.includes('<')) {
+      throw new Error('请先填写有效的对象存储 Endpoint（例如 https://tos-s3-cn-beijing.volces.com）');
+    }
+    if (!bucket) throw new Error('请先填写 Bucket 名称');
+    if (!accessKeyId) throw new Error('请先填写 Access Key ID');
+
+    let secret = typeof draft.secretAccessKey === 'string' && draft.secretAccessKey.trim()
+      ? draft.secretAccessKey.trim()
+      : '';
+    if (!secret) {
+      const saved = await ctx.settings.mediaStorageWithSecret(true);
+      if (
+        saved &&
+        saved.config.endpoint.replace(/\/+$/, '') === endpoint &&
+        saved.config.bucket.trim() === bucket
+      ) {
+        secret = saved.secretAccessKey;
+      }
+    }
+    if (!secret) {
+      throw new Error('请填写 Secret Access Key（修改 Endpoint 或 Bucket 后需重新填写）');
+    }
+    const cfg: MediaStorageSettings = {
+      enabled: true,
+      preset: draft.preset || 'custom',
+      endpoint,
+      region: String(draft.region || '').trim() || 'us-east-1',
+      bucket,
+      accessKeyId,
+      hasSecretAccessKey: true,
+      pathStyle: Boolean(draft.pathStyle),
+      publicBaseUrl: String(draft.publicBaseUrl || '').trim(),
+      prefix: String(draft.prefix || '').trim() || 'cocraft-tmp',
+      expiresSeconds: Number(draft.expiresSeconds) || 900,
+    };
+    return testMediaStorage(cfg, secret);
+  },
   'mcp.status': (_arg, ctx) => ({
     ...ctx.mcpBridge.status(),
     clientConfigJson: ctx.mcpBridge.clientConfigJson(),
@@ -183,7 +228,15 @@ export const projectIpcHandlers: IpcHandlerMap = {
       if (d.canceled || !d.filePath) return null;
       output = d.filePath;
     }
-    return ctx.jobs.render(p, seq.id, output, { scale: arg.scale || 1, projectPath: target.path });
+    const rawRange = Array.isArray(arg.frameRange) && arg.frameRange.length === 2
+      ? ([Math.max(0, Math.round(Number(arg.frameRange[0]))), Math.max(0, Math.round(Number(arg.frameRange[1])))] as [number, number])
+      : undefined;
+    const validRange = rawRange && rawRange[1] >= rawRange[0] ? rawRange : undefined;
+    return ctx.jobs.render(p, seq.id, output, {
+      scale: arg.scale || 1,
+      projectPath: target.path,
+      ...(validRange ? { frameRange: validRange } : {}),
+    });
   },
   'export.still': async (arg, ctx) => {
     const store = ctx.getStore();
