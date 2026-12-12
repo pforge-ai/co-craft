@@ -1,5 +1,12 @@
 # CoCraft 迭代与重构计划（ROADMAP）
 
+## 2026 年 12 月 13 日 · v0.6.1 发版前验收
+
+上海时间 00:08–00:15，约 7 分钟。应用、锁文件与 MCP 对齐为 0.6.1。此次包含[创作者体验改进](CREATOR-ACCEPTANCE.md)、Magi 和 HappyWan 配置与本地协议验证、画布空闲优化和后台导出排队。两家服务的付费生成和真实手机长片仍待验证。
+
+- 在独立检出目录执行 `npm ci`、单元测试、工程恢复测试和 `npm run package`，通过 TypeScript 检查。用打包版验证快捷指令和离线试剪，确认主目录下的 0.6.1 新窗口可见。
+- 针对 [v0.6.0 构建失败](https://github.com/pforge-ai/co-craft/actions/runs/46154044846)，关闭 electron-builder 在 tag 环境下的自动上传。用本机模拟 tag 环境打出临时签名 DMG，通过只读挂载、版本、签名、应用内容和 SHA-256 检查。仅在云端完成校验后由 GitHub Actions 发布，分发包及签名情况见 [v0.6.1 Release](https://github.com/pforge-ai/co-craft/releases/tag/v0.6.1)。
+
 ## 2026 年 12 月 12 日 · 0.6.0 画布性能与导出排队
 
 上海时间 22:46–23:06，约 21 分钟。已重建并启动 [CoCraft.app](../release/0.6/mac-arm64/CoCraft.app)，确认可见窗口。另交付[本机性能版安装包](../release/0.6/performance/CoCraft-0.6.0-arm64.dmg)，保留上一份安装包。临时签名，未公证或公开发布。本轮仅使用本地工程与合成素材，未提交付费任务。
