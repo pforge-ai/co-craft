@@ -365,16 +365,14 @@ jobs:
             gh release upload "${TAG_NAME}" "${DMG_PATH}" "${CHECKSUM_PATH}" --clobber
             gh release edit "${TAG_NAME}" --title "${TITLE}" --notes-file "${NOTES_FILE}"
           else
-            EXTRA_ARGS=()
+            # Bash 3.2 treats an empty array as unbound under set -u.
+            CREATE_ARGS=(--target "${GITHUB_SHA}" --title "${TITLE}" --notes-file "${NOTES_FILE}")
             if [[ "${IS_PRERELEASE}" == "true" ]]; then
-              EXTRA_ARGS+=(--prerelease)
+              CREATE_ARGS+=(--prerelease)
             fi
             echo "Creating GitHub Release ${TAG_NAME}..."
             gh release create "${TAG_NAME}" \
               "${DMG_PATH}" \
               "${CHECKSUM_PATH}" \
-              --target "${GITHUB_SHA}" \
-              --title "${TITLE}" \
-              --notes-file "${NOTES_FILE}" \
-              "${EXTRA_ARGS[@]}"
+              "${CREATE_ARGS[@]}"
           fi
