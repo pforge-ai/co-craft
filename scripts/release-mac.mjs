@@ -105,7 +105,7 @@ if (!skipBuild) {
   run('npm', ['run', 'build']);
   run(
     'npx',
-    ['electron-builder', '--mac', 'dir', '--arm64', '-c.mac.identity=null'],
+    ['electron-builder', '--mac', 'dir', '--arm64', '--publish', 'never', '-c.mac.identity=null'],
     { env: noAutoSignEnv },
   );
 }
@@ -201,7 +201,7 @@ for (let attempt = 1; attempt <= 2; attempt++) {
   try {
     run(
       'npx',
-      ['electron-builder', '--mac', 'dmg', '--arm64', '--prepackaged', appPath, '-c.mac.identity=null'],
+      ['electron-builder', '--mac', 'dmg', '--arm64', '--publish', 'never', '--prepackaged', appPath, '-c.mac.identity=null'],
       { env: noAutoSignEnv },
     );
     break;

@@ -200,7 +200,8 @@ jobs:
           npm run build
           # Retry once on transient macOS hdiutil "Resource busy" locks on CI runners.
           for attempt in 1 2; do
-            if npx electron-builder --mac dmg --arm64; then
+            # Only the final gh release step may publish, after the DMG is verified.
+            if npx electron-builder --mac dmg --arm64 --publish never; then
               break
             fi
             if [[ "${attempt}" == "2" ]]; then
