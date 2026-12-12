@@ -2,7 +2,7 @@
 
 CoCraft 是一款面向 Apple Silicon macOS 的 **「3D 导演控镜 + 可编程创造 + AI 分镜资产 + 专业多轨剪辑」** 一体化桌面创作工作台（`[创造 | 剪辑]` 双模 + 独立全屏「3D 导演棚」）。你可以直接在点阵无限画布、3D 导演棚和专业多轨时间线上创作，也可以让内置编码 Agent 或外部 MCP 客户端设计画面、调用多云全模态模型、读写项目文件并发布可撤销的剪辑。
 
-当前可运行版本为 **0.6.0**。参见[创作者体验清单与逐项验收记录](docs/CREATOR-ACCEPTANCE.md)。
+当前可运行版本为 [**0.6.1**](https://github.com/pforge-ai/co-craft/releases/tag/v0.6.1)。参见[创作者体验清单与逐项验收记录](docs/CREATOR-ACCEPTANCE.md)。
 
 ## 直接体验
 
@@ -53,12 +53,12 @@ npm run test:v04        # 打包版全流程端到端验收与真实 MP4 导出
 npm run package         # 构建 Apple Silicon .app（输出至 release/0.6/mac-arm64/CoCraft.app）
 npm run package:dmg     # 构建 macOS Apple Silicon DMG 安装包（release/0.6/CoCraft-<version>-arm64.dmg）
 npm run package:release # Hardened Runtime 签名 + DMG 封装 + Apple Notarization 公证装订
-# 推送版本 Tag（如 git tag -a v0.6.0 -m "Release v0.6.0" && git push origin v0.6.0）即可触发 GitHub Actions 自动产出 macOS .dmg Release，详见 docs/RELEASE.md
+# 推送版本 Tag（如 git tag -a v0.6.1 -m "Release v0.6.1" && git push origin v0.6.1）即可触发 GitHub Actions 自动产出 macOS .dmg Release，详见 docs/RELEASE.md
 ```
 
 如果 npm 被全局配置为忽略安装脚本，需要执行 `node node_modules/electron/install.js` 安装 Electron 运行时。
 
-## 核心能力全景（v0.6.0）
+## 核心能力全景（v0.6.1）
 
 | 领域 | 当前实现 |
 | --- | --- |
