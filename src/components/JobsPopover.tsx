@@ -1,5 +1,6 @@
+import { VideoReceipt } from './VideoReceipt';
 import React from 'react';
-import { AlertCircle, ArrowUpRight, CheckCheck, X } from 'lucide-react';
+import { AlertCircle, ArrowUpRight, CheckCheck, CircleMinus, Clock3, X } from 'lucide-react';
 import type { Job, Project, Sequence } from '../core/types';
 import { IconButton, Spinner } from './ui';
 
@@ -51,6 +52,12 @@ export function JobsPopover({
         )
       : jobs;
 
+  // Show the current render first and preserve FIFO order among queued exports.
+  const active = visibleJobs.filter(j => j.status === 'running');
+  const waiting = visibleJobs.filter(j => j.status === 'queued').reverse();
+  const finished = visibleJobs.filter(j => j.status !== 'running' && j.status !== 'queued');
+  const listed = [...active, ...waiting, ...finished.slice(0, Math.max(0, 14 - active.length - waiting.length))];
+
   return (
     <div className="jobs-popover">
       <header>
@@ -89,7 +96,7 @@ export function JobsPopover({
             : '导出、生成和分析作业会在这里显示。'}
         </div>
       ) : (
-        visibleJobs.slice(0, 14).map((j) => {
+        listed.map((j) => {
           const isSameProject =
             (!j.projectId && j.projectPath === projectPath) || j.projectId === project.id;
           const attachedTarget =
@@ -99,6 +106,10 @@ export function JobsPopover({
               <div className="job-top">
                 {j.status === 'running' ? (
                   <Spinner />
+                ) : j.status === 'queued' ? (
+                  <Clock3 size={15} />
+                ) : j.status === 'cancelled' ? (
+                  <CircleMinus size={15} />
                 ) : j.status === 'completed' ? (
                   <CheckCheck size={15} />
                 ) : (
@@ -113,12 +124,14 @@ export function JobsPopover({
                   {j.branchName ? ` · ${j.branchName}` : ''}
                 </div>
               )}
+              {j.exportLabel && <div className="job-export-time">{j.exportLabel}</div>}
               <p>
                 {j.error ||
-                  (j.targetAttachment?.applied
+                  j.targetAttachment?.reason || (j.targetAttachment?.applied
                     ? '已完成 · 已自动挂载为镜头未激活候选'
-                    : j.targetAttachment?.reason || j.stage)}
+                    : j.stage)}
               </p>
+              {j.status==='completed' && j.result?.asset?.videoDelivery && <VideoReceipt asset={j.result.asset}/>}
               {j.status === 'running' && (
                 <div className="job-progress">
                   <i style={{ width: `${j.progress * 100}%` }} />
@@ -167,6 +180,9 @@ export function JobsPopover({
                     </button>
                   )}
                 {j.status === 'running' && <button onClick={() => onCancelJob(j.id)}>取消</button>}
+                {j.status === 'queued' && j.type === 'export' && (
+                  <button onClick={() => onCancelJob(j.id)}>取消排队</button>
+                )}
               </div>
             </div>
           );

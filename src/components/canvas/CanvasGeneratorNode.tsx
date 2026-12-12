@@ -1,3 +1,5 @@
+import {matchReferenceSeconds} from '../../core/videoDelivery';
+import { MediaCompare } from '../MediaCompare';
 import React, { useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
@@ -17,7 +19,8 @@ import {
 } from 'lucide-react';
 import { mediaUrl } from '../../composition/Film';
 import { isMediaStorageConfigured } from '../../core/mediaStorage';
-import { modelInputCapabilities, recommendModelForInputs } from '../../core/models';
+import { VideoPlan, videoInputProblem } from '../VideoPlan';
+import { isMagi, isHappyWan, validateVideoReferences, modelInputCapabilities, recommendModelForInputs } from '../../core/models';
 import { buildIndexedPromptRefs, is3DPrevisAsset } from '../../core/promptRefs';
 import { PromptMentionBox } from '../PromptMentionBox';
 import type {
@@ -88,6 +91,7 @@ interface CanvasGeneratorNodeProps {
   node: GeneratorNodeModel;
   pos: CanvasPt;
   project: Project;
+  placement: NonNullable<React.ComponentProps<typeof MediaCompare>['placement']>;
   settings?: Settings;
   upstreamEntities: readonly VaultItem[];
   shots: readonly CompositeShot[];
@@ -147,10 +151,11 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
   onSaveRecipe,
   onJobsStarted,
   onExtractVideoFrame,
-  onOpenGeneration,
+  onOpenGeneration,placement,
   onOpenSettings,
   onHighlightInputNode,
 }: CanvasGeneratorNodeProps) {
+  const [comparing,setComparing]=useState(false);
   const [promptLocal, setPromptLocal] = useState(node.prompt);
   const [submitting, setSubmitting] = useState(false);
   const [converting, setConverting] = useState(false);
@@ -319,19 +324,22 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
   const provider = settings?.providers.find((p) => p.id === model?.providerId);
   const connected = Boolean(provider && (provider.hasApiKey || !provider.requiresKey));
   const caps = modelInputCapabilities(model);
+  const audioEnabled = node.params?.generateAudio ?? Boolean(model?.parameters.generate_audio ?? model?.parameters.audio);
+  const videoProblem = node.use==='video' ? videoInputProblem(settings,project,model,referenceVideoAssetIds,referenceAudioAssetIds,node.params) : undefined;
+  const fullDuration = model && (isMagi(model.modelId) || isHappyWan(model.modelId)) && caps.durationRange;
   const batchCount = Math.max(1, Math.min(3, node.params?.batchCount || 1));
   const supportsBatch = node.use === 'image' || node.use === 'video';
   const effectiveRuns = supportsBatch ? batchCount : 1;
   const needsTempMediaStorage = Boolean(
     node.use === 'video' &&
-      model?.adapter === 'ark-video' &&
+      model?.adapter === 'ark-video' && !isMagi(model.modelId) &&
       referenceVideoAssetIds.length > 0 &&
       !isMediaStorageConfigured(settings?.mediaStorage),
   );
   const directUploadAltModel = useMemo(() => {
     if (!needsTempMediaStorage || !settings) return undefined;
     return availableModels.find((m) => {
-      if (m.adapter === 'ark-video') return false;
+      if (m.adapter === 'ark-video' && !isMagi(m.modelId)) return false;
       const c = modelInputCapabilities(m);
       if (!c.supportsMixedMediaRefs || (c.maxReferenceVideos ?? 0) < 1) return false;
       const p = settings.providers.find((x) => x.id === m.providerId);
@@ -348,7 +356,7 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
       }
     }
     const base = promptLocal.trim();
-    return [...textParts, base].filter(Boolean).join('，').trim();
+    return Array.from(new Set([...textParts, base].filter(Boolean))).join('，').trim();
   };
 
   const handleCycleSlot = (inp: (typeof resolvedInputs)[number]) => {
@@ -384,7 +392,9 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
     onUpdateNode(node.id, { inputs: node.inputs.filter((x) => x.nodeKey !== key) });
   };
 
-  const handleActionChange = (nextAction: CanvasGeneratorAction) => {
+  const handleActionChange = (nextAction: CanvasGeneratorAction, plan?: {
+    modelId: string; resolution?: string; seconds?: number; aspectRatio?: string; generateAudio?: boolean;
+  }) => {
     const nextMeta = GENERATOR_ACTION_META[nextAction];
     let imgIdx = 0;
     const nextInputs: CanvasGeneratorInput[] = node.inputs.map((inp) => {
@@ -428,11 +438,12 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
     onUpdateNode(node.id, {
       action: nextAction,
       use: nextMeta.use,
-      modelId: undefined,
+      modelId: plan?.modelId,
       prompt: nextPrompt,
       inputs: nextInputs,
       params: {
         ...(node.params || {}),
+        ...(plan ? { resolution:plan.resolution, seconds:plan.seconds, aspectRatio:undefined, generateAudio:undefined } : {}),
         ...(nextAction === 'cutout' ? { background: 'transparent' } : {}),
       },
     });
@@ -457,6 +468,12 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
       referenceAssetId: orderedRefIds[0],
       referenceAssetIds: orderedRefIds.length ? orderedRefIds : undefined,
       lastFrameAssetId,
+      referenceVideoAssetIds,
+      referenceAudioAssetIds,
+      seconds: node.params?.seconds,
+      aspectRatio: node.params?.aspectRatio,
+      resolution: node.params?.resolution,
+      generateAudio: node.params?.generateAudio,
       canvas: {
         placement: computeOutputPlacement(outIdx),
         sourceNodeKeys: [nodeKey, ...node.inputs.map((i) => i.nodeKey)],
@@ -472,6 +489,13 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
 
   const handleRun = async () => {
     if (submitting) return;
+    if (!connected || !model) {
+      if (promptLocal !== node.prompt) onUpdateNode(node.id, {prompt:promptLocal});
+      if (onOpenSettings) onOpenSettings('quickstart');
+      else handleOpenInDialog();
+      return;
+    }
+    if(videoProblem){setError(videoProblem);return;}
     const promptOptional = Boolean(caps.promptOptional || isAnimateAction || isLipSyncAction);
     const effectivePrompt = buildEffectivePrompt() || (promptOptional ? meta.label : '');
     if (!effectivePrompt && !promptOptional) {
@@ -516,8 +540,9 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
       );
       return;
     }
-    if (!connected || !model) {
-      handleOpenInDialog();
+    if (node.use === 'video' && ((node.action === 'first-last-video' && !lastFrameAssetId) ||
+        (isOmniRefAction && !hasMixedMediaRefs && !orderedRefIds.length))) {
+      setError(node.action === 'first-last-video' ? '请连入首帧与尾帧图片' : '请先连入参考素材');
       return;
     }
     if (promptLocal !== node.prompt) {
@@ -527,6 +552,13 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
     setError('');
     setDismissedFailedJobId('');
     try {
+      if (node.use === 'video') {
+        if (lastFrameInput?.imageAssetId && !lastFrameAssetId) {
+          throw new Error('请改用首尾帧过渡模式，或移除尾帧后使用混合参考');
+        }
+        validateVideoReferences(model, orderedRefIds.length, referenceVideoAssetIds.length,
+          referenceAudioAssetIds.length, Boolean(lastFrameInput?.imageAssetId));
+      }
       const effectiveRefs = caps.maxReferences > 0 ? orderedRefIds.slice(0, caps.maxReferences) : [];
       const effectiveRefVideos =
         node.use === 'video' && (caps.maxReferenceVideos ?? 0) > 0
@@ -674,6 +706,21 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
     return map;
   }, [indexedPromptRefs]);
 
+  const referenceIds = [
+    ...(motionVideoAssetId ? [motionVideoAssetId] : []), ...referenceVideoAssetIds,
+    ...orderedRefIds, ...(lastFrameAssetId ? [lastFrameAssetId] : []),
+  ];
+  const outputs = [...(node.outputAssetIds || [])].reverse();
+  // Open on the first reference and the newest result, even with multiple input images.
+  const comparisonIds = [...new Set([...referenceIds.slice(0, 1), ...outputs, ...referenceIds.slice(1)])];
+  const comparison = comparisonIds.flatMap(id=>{
+    const asset=project.assets.find(a=>a.id===id);
+    if(!asset || (asset.kind!=='video' && asset.kind!=='image'))return [];
+    const number=node.outputAssetIds?.indexOf(id) ?? -1;
+    const modelName=asset.source?.modelName || asset.videoDelivery?.modelId;
+    const prefix=number>=0?'候选 '+(number+1)+(modelName?' · '+modelName:''):'参考';
+    return [{id,asset,generated:number>=0,label:prefix+' · '+asset.name.replace(/^视频生成 · /,'')}];
+  });
   const primaryVideoForFallback = motionVideoAssetId || referenceVideoAssetIds[0];
 
   const handleConvertMotionToI2V = async () => {
@@ -894,7 +941,7 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
               type="button"
               className="cc-gen-pill-run"
               title="直接按此配方再生成一次"
-              disabled={submitting}
+              disabled={submitting || Boolean(connected && videoProblem)}
               onClick={() => void handleRun()}
             >
               <RotateCw size={11} />
@@ -919,7 +966,7 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
                 <option value="cutout">透明底智能抠图</option>
               </optgroup>
               <optgroup label="AI 生视频">
-                <option value="image-to-video">图生视频</option>
+                <option value="image-to-video">{orderedRefIds.length ? '图生视频' : '文生视频'}</option>
                 <option value="first-last-video">首尾帧过渡</option>
                 <option value="ref-video">多图参考</option>
                 <option value="omni-ref-video">参考生视频</option>
@@ -938,12 +985,17 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
               className="cc-gen-select model"
               aria-label="选择生成模型"
               value={model?.id || ''}
-              onChange={(e) => onUpdateNode(node.id, { modelId: e.target.value || undefined })}
+              onChange={(e) => onUpdateNode(node.id, {
+                modelId: e.target.value || undefined,
+                params: { ...node.params, seconds: referenceVideoAssetIds.length===1
+                  ? matchReferenceSeconds(availableModels.find(m=>m.id===e.target.value),
+                    project.assets.filter(a=>a.id===referenceVideoAssetIds[0] && is3DPrevisAsset(a))) : undefined, resolution: undefined, aspectRatio: undefined, generateAudio: undefined },
+              })}
             >
               {availableModels.length === 0 && <option value="">未配置模型</option>}
               {availableModels.map((m) => {
                 const looksMismatched =
-                  m.adapter === 'ark-video' && !/seedance|ark|豆包|方舟/i.test(m.name);
+                  m.adapter === 'ark-video' && !/magi|seedance|ark|豆包|方舟/i.test(m.name);
                 return (
                   <option key={m.id} value={m.id}>
                     {looksMismatched ? `${m.name} (${m.modelId})` : m.name}
@@ -1070,6 +1122,16 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
             onHoverRef={onHighlightInputNode}
           />
 
+          {node.use==='video' && settings && model && connected && <VideoPlan
+            settings={settings} project={project} model={model} values={node.params} images={orderedRefIds}
+            problem={videoProblem} onSeconds={seconds=>onUpdateNode(node.id,{params:{...node.params,seconds}})}
+            videos={motionVideoAssetId ? [motionVideoAssetId] : referenceVideoAssetIds}
+            audios={driverAudioAssetId ? [driverAudioAssetId] : referenceAudioAssetIds}
+            last={lastFrameAssetId} count={effectiveRuns}
+            onPlan={isAnimateAction || isLipSyncAction ? undefined : (plan,intent) =>
+              handleActionChange(intent==='首尾帧' ? 'first-last-video' : intent==='跟随运镜' ? 'omni-ref-video'
+                : intent==='人物一致' ? 'ref-video' : node.action, plan)}
+          />}
           {/* Compact Dynamic Param Chips */}
           <div className="cc-gen-params">
             {caps.supportsAspectRatio && (
@@ -1139,19 +1201,20 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
                 }
               >
                 <option value="">默认时长</option>
-                <option value="5">5s</option>
-                <option value="6">6s</option>
-                <option value="8">8s</option>
-                <option value="10">10s</option>
+                {fullDuration && <option value="-1">智能时长</option>}
+                {(fullDuration
+                  ? Array.from({ length: fullDuration[1] - fullDuration[0] + 1 }, (_, i) => i + fullDuration[0])
+                  : [5, 6, 8, 10]
+                ).map((seconds) => <option key={seconds} value={seconds}>{seconds}s</option>)}
               </select>
             )}
             {node.use === 'video' && caps.supportsAudioToggle && (
               <button
                 type="button"
-                className={`cc-gen-toggle ${node.params?.generateAudio ? 'on' : ''}`}
+                className={`cc-gen-toggle ${audioEnabled ? 'on' : ''}`}
                 onClick={() =>
                   onUpdateNode(node.id, {
-                    params: { ...(node.params || {}), generateAudio: !node.params?.generateAudio },
+                    params: { ...(node.params || {}), generateAudio: !audioEnabled },
                   })
                 }
               >
@@ -1290,7 +1353,11 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
           })()}
 
           {/* Footer Run Bar */}
+          {comparing && comparison.some(c=>c.generated) && <MediaCompare placement={placement} title={comparison.length>1?'对比画面':'生成结果'} items={comparison}
+            origin={previewOrigin} onClose={()=>setComparing(false)}/>}
           <div className="cc-gen-foot">
+            {comparison.some(c=>c.generated) &&
+              <button className="cc-gen-studio-link" type="button" onClick={()=>setComparing(true)}>{comparison.length>1?'对比画面':'查看结果'}</button>}
             <button
               type="button"
               className="cc-gen-studio-link"
@@ -1302,7 +1369,7 @@ export const CanvasGeneratorNodeCard = React.memo(function CanvasGeneratorNodeCa
             <button
               type="button"
               className="cc-gen-run-btn"
-              disabled={submitting}
+              disabled={submitting || Boolean(connected && videoProblem)}
               title={
                 activeJobs.length > 0
                   ? '无需等待当前渲染完成，可改提示词或切模型后直接发起下一轮并发生成'

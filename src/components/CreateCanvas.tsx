@@ -61,7 +61,9 @@ import {
   resolveNonOverlappingCanvasLayout,
 } from '../lib/canvasLayout';
 import { mediaUrl } from '../composition/Film';
-import { modelInputCapabilities } from '../core/models';
+import {planVisualPlacement} from '../core/generatedVisual';
+import {matchReferenceSeconds} from '../core/videoDelivery';
+import { modelInputCapabilities, recommendModelForInputs } from '../core/models';
 import {
   buildSpatialStageProps,
   DEFAULT_SPATIAL_BOOKMARKS,
@@ -105,6 +107,8 @@ import { CanvasLeftToolbar } from './canvas/CanvasLeftToolbar';
 import { CanvasMultiBar } from './canvas/CanvasMultiBar';
 import { CanvasOmnibar, type OmnibarSlashAction } from './canvas/CanvasOmnibar';
 import { CanvasShotCard } from './canvas/CanvasShotCard';
+import { createPortal } from 'react-dom';
+import { Modal as ScriptModal } from './ui';
 import { CanvasStarterGuide } from './canvas/CanvasStarterGuide';
 import { CanvasTopHud, type CanvasAssetFilter } from './canvas/CanvasTopHud';
 import { CanvasVaultCard } from './canvas/CanvasVaultCard';
@@ -132,6 +136,7 @@ import {
   computePrimaryTimelineShots,
   reorderCompositeShotOperations,
   scriptOutlineToShotOperations,
+  planScriptRefresh,
   type CompositeShot,
 } from '../core/storyboard';
 import { ROLE_LABELS, inferAssetRole } from '../core/taxonomy';
@@ -165,10 +170,12 @@ const QUICK_ASSET_ROLES: { id: AssetRole; label: string }[] = [
 ];
 
 interface CreateCanvasProps {
+  drafts: ReturnType<typeof import('../hooks/useCanvasDrafts').useCanvasDrafts>;
   project: Project;
   sequence: Sequence;
   selectedClipId: string | null;
   previewOrigin: string;
+  fonts: import('../core/types').FontEntry[];
   modalOpen?: boolean;
   leftOpen: boolean;
   rightOpen: boolean;
@@ -183,6 +190,12 @@ interface CreateCanvasProps {
   onSeek: (frame: number) => void;
   onSwitchToEdit: () => void;
   onImportMedia: () => void;
+  motionSource: string;
+  onMotionHandled: () => void;
+  onImportAndEdit: () => void;
+  onDemo: () => void;
+  recentProjects: import('../core/types').ProjectSummary[];
+  onOpenProject: (path: string) => void;
   onEdit: (name: string, ops: EditOperation[]) => Promise<void>;
   onUndo?: () => void;
   onRedo?: () => void;
@@ -259,9 +272,11 @@ interface CreateCanvasProps {
 }
 
 export function CreateCanvas({
+  drafts,
   project,
   sequence,
   selectedClipId,
+  fonts,
   previewOrigin,
   modalOpen = false,
   rightAgentOpen = false,
@@ -273,6 +288,12 @@ export function CreateCanvas({
   onSeek,
   onSwitchToEdit,
   onImportMedia,
+  motionSource,
+  onMotionHandled,
+  onImportAndEdit,
+  onDemo,
+  recentProjects,
+  onOpenProject,
   onEdit,
   onUndo,
   onRedo,
@@ -308,6 +329,7 @@ export function CreateCanvas({
   const viewportRef = useRef<HTMLDivElement>(null);
   const sessionMountedAtRef = useRef<string>(new Date().toISOString());
   const omnibarInputRef = useRef<HTMLTextAreaElement>(null);
+  const cursorLight = useRef<HTMLDivElement>(null);
   const proximityRafRef = useRef<number>(0);
   const proximityPtRef = useRef<{ x: number; y: number } | null>(null);
   const litElsRef = useRef<Set<HTMLElement>>(new Set());
@@ -326,7 +348,6 @@ export function CreateCanvas({
   const [canvasTool, setCanvasTool] = useState<'select' | 'pan'>('select');
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [showMinimap, setShowMinimap] = useState(false);
-  const [omnibarDraft, setOmnibarDraft] = useState('');
 
   const [nodePositions, setNodePositions] = useState<Record<string, Pt>>(() => project.canvasLayout || {});
   const [draggingNodeKeys, setDraggingNodeKeys] = useState<ReadonlySet<string> | null>(null);
@@ -339,7 +360,7 @@ export function CreateCanvas({
   const primarySelectedId = selectedNodeIds[selectedNodeIds.length - 1] ?? null;
 
   const [activeVarByEnt, setActiveVarByEnt] = useState<Record<string, string>>({});
-  const [textDrafts, setTextDrafts] = useState<Record<string, string>>({});
+  const textDrafts = drafts.values;
   const [rigExplodeDrafts, setRigExplodeDrafts] = useState<Record<string, number>>({});
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
 
@@ -355,11 +376,6 @@ export function CreateCanvas({
     },
     [],
   );
-
-  // Clear local textDrafts whenever project revision changes externally (Undo/Redo/Agent edit)
-  useEffect(() => {
-    setTextDrafts({});
-  }, [project.revision]);
 
   // TapNow Popovers, Add Menu, Context Menu, Drop-to-Create Menu, Marquee Box
   const [addMenuOpen, setAddMenuOpen] = useState(false);
@@ -692,6 +708,57 @@ export function CreateCanvas({
     nodeSizeFor,
   ]);
 
+  React.useLayoutEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp || !primarySelectedId) return;
+    const bar = vp.querySelector<HTMLElement>('.cc-node.selected .cc-node-toolbar');
+    if (!bar) return;
+    const fit = () => {
+      const bounds = vp.getBoundingClientRect();
+      const maxWidth = (bounds.width - 90) / zoom;
+      bar.style.maxWidth = Math.max(0, maxWidth) + 'px';
+      bar.style.translate = 'none';
+      const rect = bar.getBoundingClientRect();
+      bar.style.overflowX = bar.scrollWidth > bar.clientWidth ? 'auto' : '';
+      const dx = Math.max(bounds.left + 76 - rect.left, Math.min(0, bounds.right - 12 - rect.right));
+      const dy = Math.max(bounds.top + 60 - rect.top, Math.min(0, bounds.bottom - 50 - rect.bottom));
+      bar.style.translate = (dx / zoom) + 'px ' + (dy / zoom) + 'px';
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(vp);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [primarySelectedId, selectedNodeIds.length, pan, zoom, layout]);
+
+  useEffect(() => {
+    const canvas = viewportRef.current;
+    if (!canvas) return;
+    const revealEstimate = (event: Event) => {
+      const details = event.target;
+      if (
+        !(details instanceof HTMLDetailsElement) ||
+        !details.open ||
+        !details.closest('.creator-video-plan')
+      )
+        return;
+      const card = details.closest('.cc-gen-card');
+      const vp = viewportRef.current;
+      if (!card || !vp) return;
+      const bounds = vp.getBoundingClientRect();
+      const rect = card.getBoundingClientRect();
+      const composer = vp.querySelector('.cc-omnibar-shell')?.getBoundingClientRect();
+      const bottom =
+        composer && composer.right > rect.left && composer.left < rect.right
+          ? composer.top - 12
+          : bounds.bottom - 72;
+      const dy = Math.min(0, bottom - rect.bottom);
+      if (dy < 0) setPan((p) => ({ ...p, y: p.y + dy }));
+    };
+    canvas.addEventListener('toggle', revealEstimate, true);
+    return () => canvas.removeEventListener('toggle', revealEstimate, true);
+  }, []);
+
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
 
@@ -799,6 +866,26 @@ export function CreateCanvas({
     },
     [project.canvasGenerators, project.canvasCollapsedZones, viewportCenterWorld, onEdit],
   );
+
+  useEffect(() => {
+    if (!motionSource) return;
+    onMotionHandled();
+    const ref = project.assets.find((a) => a.id === motionSource);
+    if (!ref) return;
+    const recommended =
+      settings &&
+      recommendModelForInputs(settings, 'video', {
+        projectDefaults: project.modelDefaults,
+        refVideoCount: 1,
+      });
+    void spawnGeneratorNode({
+      use: 'video',
+      action: 'omni-ref-video',
+      params: { seconds: matchReferenceSeconds(recommended, [ref]) },
+      inputs: [{ nodeKey: 'asset:' + motionSource, slot: 'ref-video' }],
+      prompt: '保留 @视频1 的机位、运镜轨迹、构图与人物走位，重绘为写实电影画面。',
+    }).then(() => requestAnimationFrame(fitCanvasToNodes));
+  }, [motionSource]);
 
   const updateGeneratorNode = useCallback(
     async (nodeId: string, patch: Partial<CanvasGeneratorNode>) => {
@@ -976,6 +1063,37 @@ export function CreateCanvas({
     setSelectedNodeIds(Object.keys(layoutRef.current));
   }, []);
 
+  // Reveal a newly adopted picture without moving any cards or resetting the user's zoom.
+  const [revealShot, setRevealShot] = useState('');
+  useEffect(() => {
+    if (!revealShot) return;
+    const key = 'shot:' + revealShot;
+    const point = layout[key];
+    const viewport = viewportRef.current?.getBoundingClientRect();
+    if (!point || !viewport) return;
+    const size = nodeSizeFor(key);
+    setPan((p) => {
+      const shift = (origin: number, length: number, extent: number, pad: number) =>
+        Math.max(pad - origin, Math.min(0, extent - pad - origin - length * zoom));
+      return {
+        x: p.x + shift(p.x + point.x * zoom, size.w, viewport.width, 68),
+        y: p.y + shift(p.y + point.y * zoom, size.h, viewport.height, 100),
+      };
+    });
+    setSelectedNodeIds([key]);
+    setRevealShot('');
+  }, [layout, zoom, revealShot, nodeSizeFor]);
+
+  const previousShotCount = useRef(shots.length);
+  useEffect(() => {
+    const firstOutline = !previousShotCount.current && shots.length > 1;
+    previousShotCount.current = shots.length;
+    if (firstOutline) {
+      const frame = requestAnimationFrame(() => fitCanvasToNodes());
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [shots.length]);
+
   /** Fits viewport pan & zoom to show all nodes WITHOUT overwriting manual node positions (Review #11). */
   function fitCanvasToNodes() {
     const entries = Object.entries(layoutRef.current);
@@ -990,8 +1108,8 @@ export function CreateCanvas({
       maxX = -Infinity,
       maxY = -Infinity;
     for (const [k, pos] of entries) {
-      const w = k.startsWith('shot:') ? 286 : 264;
-      const h = k.startsWith('shot:') ? 220 : 210;
+      const w = k.startsWith('gen:') ? 324 : 296;
+      const h = k.startsWith('gen:') ? 448 : 226;
       minX = Math.min(minX, pos.x);
       minY = Math.min(minY, pos.y);
       maxX = Math.max(maxX, pos.x + w);
@@ -999,7 +1117,7 @@ export function CreateCanvas({
     }
     const contentW = Math.max(240, maxX - minX);
     const contentH = Math.max(200, maxY - minY);
-    const padX = 72;
+    const padX = 98;
     const padY = 96;
     const nextZoom = Math.max(
       0.35,
@@ -2764,7 +2882,224 @@ export function CreateCanvas({
     }));
   }, [layout]);
 
+  const [reviewId, setReviewId] = useState('');
+  const reviewSource = reviewId ? project.vault?.find((v) => v.id === reviewId) : undefined;
+  const review = reviewSource ? planScriptRefresh(sequence, reviewSource, upstreamEntities) : undefined;
+  const appendOutline = async (source: VaultItem) => {
+    const ops = scriptOutlineToShotOperations(
+      sequence,
+      source.textContent || '',
+      { entityId: source.id, version: source.version },
+      upstreamEntities,
+    );
+    if (ops.length) await onEdit('从「' + source.name + '」拆解分镜', ops);
+    setReviewId('');
+  };
+  const breakdown = async (source: VaultItem) => {
+    const text = textDrafts[source.id] ?? source.textContent ?? '';
+    if (!text.trim()) return;
+    try {
+      await drafts.flush();
+      if (planScriptRefresh(sequence, source, upstreamEntities).count) setReviewId(source.id);
+      else
+        await appendOutline({
+          ...source,
+          textContent: text,
+          version: source.version + Number(source.textContent !== text),
+        });
+    } catch {
+      /* The shared edit queue displays the failure and retains drafts. */
+    }
+  };
+
+  const startFromPrompt = async (kind: 'script' | 'video') => {
+    const value = floatingPrompt.trim();
+    if (kind === 'script') {
+      await createTextNode(value);
+      requestAnimationFrame(() =>
+        viewportRef.current?.querySelector<HTMLTextAreaElement>('.cc-text-node-body')?.focus(),
+      );
+    } else {
+      await spawnGeneratorNode({ use: 'video', action: 'image-to-video', prompt: value });
+    }
+    onFloatingPromptChange('');
+  };
   const isEmpty = totalAssetCount === 0 && shots.length === 0;
+  const composer = !rightAgentOpen ? (
+          (() => {
+            const singleRefs = selectedNodeIds.length > 0 ? collectRefsFromNodeKeys(selectedNodeIds) : [];
+            const selectedShot =
+              primarySelectedId?.startsWith('shot:')
+                ? shots.find((s) => `shot:${s.id}` === primarySelectedId)
+                : undefined;
+            const activeVal = floatingPrompt;
+
+            const handleSlashAction = (cmd: OmnibarSlashAction) => {
+              const text = activeVal.replace(/^\/\S*\s*/, '').trim();
+              if (cmd === 'tidy') {
+                void tidyCanvasNodes();
+                return;
+              }
+              if (cmd === 'new-text') {
+                void createTextNode(text);
+                onFloatingPromptChange('');
+                return;
+              }
+              if (cmd === 'gen-image') {
+                const inputs: CanvasGeneratorInput[] = visualSelection.sourceNodeKeys
+                  .slice(0, 6)
+                  .map((k, idx) => ({ nodeKey: k, slot: idx === 0 ? 'subject' : 'style' }));
+                void spawnGeneratorNode({
+                  use: 'image',
+                  action: inputs.length >= 2 ? 'multi-ref-image' : inputs.length === 1 ? 'image-edit' : 'text-to-image',
+                  inputs,
+                  prompt: text || undefined,
+                  placement: inputs.length > 0 ? visualSelection.anchorPlacement : viewportCenterWorld(),
+                });
+                onFloatingPromptChange('');
+                return;
+              }
+              if (cmd === 'gen-video') {
+                const imgKeys = visualSelection.sourceNodeKeys;
+                const inputs: CanvasGeneratorInput[] =
+                  imgKeys.length === 2
+                    ? [
+                        { nodeKey: imgKeys[0], slot: 'first-frame' },
+                        { nodeKey: imgKeys[1], slot: 'last-frame' },
+                      ]
+                    : imgKeys.slice(0, 4).map((k, idx) => ({
+                        nodeKey: k,
+                        slot: idx === 0 ? 'first-frame' : 'subject',
+                      }));
+                void spawnGeneratorNode({
+                  use: 'video',
+                  action: imgKeys.length === 2 ? 'first-last-video' : imgKeys.length >= 3 ? 'ref-video' : 'image-to-video',
+                  inputs,
+                  prompt: text || undefined,
+                  placement: inputs.length > 0 ? visualSelection.anchorPlacement : viewportCenterWorld(),
+                });
+                onFloatingPromptChange('');
+                return;
+              }
+              if (cmd === 'gen-speech') {
+                void spawnGeneratorNode({
+                  use: 'speech',
+                  action: 'tts',
+                  prompt: text,
+                  placement: viewportCenterWorld(),
+                });
+                onFloatingPromptChange('');
+                return;
+              }
+              if (cmd === 'breakdown') {
+                if (text.includes('\n')) {
+                  const ops = scriptOutlineToShotOperations(sequence, text, undefined, upstreamEntities);
+                  if (ops.length) {
+                    void onEdit('从指令舱脚本拆解分镜', ops);
+                    onFloatingPromptChange('');
+                  }
+                } else {
+                  onSendCanvasInstruction(
+                    text
+                      ? `请围绕以下创意主题为当前分支拆解生成多镜头分镜脚本、字幕与匹配画面：${text}`
+                      : '请根据当前画布上的剧本与设定资产拆解生成多镜头分镜序列。',
+                    selectedShot?.anchorClip,
+                  );
+                  onFloatingPromptChange('');
+                }
+              }
+            };
+
+            const handleOmnibarSubmit = async () => {
+              if (isEmpty && !settings?.defaults.agent && activeVal.trim() && !activeVal.trim().startsWith('/')) {
+                await startFromPrompt('script');
+                return;
+              }
+              const text = activeVal.trim();
+              if (!text) return;
+              // Fast 0-cost local intent check (and optional System 1 router when explicitly enabled)
+              let intent: OmnibarLocalIntent = 'agent';
+              const localHit = routeOmnibarLocally(text);
+              if (localHit.intent !== 'agent' && localHit.confidence >= 0.85) {
+                intent = localHit.intent;
+              } else if (
+                settings?.system1 &&
+                settings.system1.mode !== 'off' &&
+                settings.system1.features?.omnibarRouter
+              ) {
+                try {
+                  const res = await window.cocraft.call<{ intent: OmnibarLocalIntent; confidence: number }>(
+                    'system1.routeOmnibar',
+                    { text },
+                  );
+                  if (res?.intent && res.intent !== 'agent' && res.confidence >= 0.75) {
+                    intent = res.intent;
+                  }
+                } catch {
+                  intent = 'agent';
+                }
+              }
+              if (intent === 'tidy') {
+                void tidyCanvasNodes();
+                onFloatingPromptChange('');
+                return;
+              }
+              if (intent === 'new-text') {
+                const cleaned = text.replace(/^(新建|加一个?|创建)(文本|便签|剧本|脚本)(卡|节点)?[:：]?\s*/i, '').trim();
+                void createTextNode(cleaned);
+                onFloatingPromptChange('');
+                return;
+              }
+              if (intent === 'breakdown' && text.includes('\n')) {
+                const ops = scriptOutlineToShotOperations(sequence, text, undefined, upstreamEntities);
+                if (ops.length) {
+                  void onEdit('从指令舱脚本拆解分镜', ops);
+                  onFloatingPromptChange('');
+                  return;
+                }
+              }
+              if (intent === 'reframe-vertical' && onAutoReframeVertical) {
+                void onAutoReframeVertical();
+                onFloatingPromptChange('');
+                return;
+              }
+              const ctxPrefix =
+                singleRefs.length > 0 || chatRefs.length > 0
+                  ? `参考上下文（${[...chatRefs, ...singleRefs].map((r) => `@${r.label}`).join('、')}）：`
+                  : '';
+              onSendCanvasInstruction(`${ctxPrefix}${text}`, selectedShot?.anchorClip);
+              onFloatingPromptChange('');
+            };
+
+            return (
+              <div className="cc-bottom-dock" onPointerDown={(e) => e.stopPropagation()}>
+                <CanvasOmnibar
+                  aiBusy={aiBusy}
+                  placeholder={isEmpty ? (settings?.defaults.agent ? '描述想法，或拖入图片、视频…' : '写下想法或粘贴剧本，回车保存为文本卡…') : undefined}
+                  value={activeVal}
+                  onChange={(val) => {
+                    onFloatingPromptChange(val);
+                  }}
+                  onSubmit={handleOmnibarSubmit}
+                  onSlashAction={handleSlashAction}
+                  inputRef={omnibarInputRef}
+                  chatRefs={chatRefs}
+                  singleRefs={singleRefs}
+                  onRemoveChatRef={onRemoveChatRef}
+                  onRemoveCanvasRef={(key) => setSelectedNodeIds((prev) => prev.filter((k) => k !== key))}
+                  onAttachSelectedToChat={
+                    onAddRefsToChat && singleRefs.length > 0
+                      ? () => onAddRefsToChat(singleRefs, false)
+                      : undefined
+                  }
+                />
+              </div>
+            );
+          })()
+        ) : (
+          <div className="cc-bottom-spacer" aria-hidden="true" />
+        );
+
   const activePanMode = canvasTool === 'pan' || spaceHeld;
 
   return (
@@ -2781,10 +3116,8 @@ export function CreateCanvas({
           const vp = viewportRef.current;
           if (!pt || !vp) return;
           const vpRect = vp.getBoundingClientRect();
-          vp.style.setProperty('--vx', `${Math.round(pt.x - vpRect.left)}px`);
-          vp.style.setProperty('--vy', `${Math.round(pt.y - vpRect.top)}px`);
-          vp.dataset.pointerIn = '1';
-
+          // Finish all layout reads before changing any card or spotlight styles.
+          const nearby: Array<{el: HTMLElement; x: number; y: number}> = [];
           const radius = 195;
           const nextLit = new Set<HTMLElement>();
           const targets = vp.querySelectorAll<HTMLElement>(
@@ -2800,11 +3133,19 @@ export function CreateCanvas({
               pt.y >= r.top - radius &&
               pt.y <= r.bottom + radius
             ) {
-              el.style.setProperty('--lx', `${Math.round(pt.x - r.left)}px`);
-              el.style.setProperty('--ly', `${Math.round(pt.y - r.top)}px`);
-              if (el.dataset.lit !== '1') el.dataset.lit = '1';
+              nearby.push({el, x: Math.round(pt.x-r.left), y: Math.round(pt.y-r.top)});
               nextLit.add(el);
             }
+          }
+          const light = cursorLight.current;
+          if (light) {
+            light.hidden = false;
+            light.style.transform = `translate3d(${Math.round(pt.x-vpRect.left)}px,${Math.round(pt.y-vpRect.top)}px,0)`;
+          }
+          for (const {el,x,y} of nearby) {
+            el.style.setProperty('--lx', x + 'px');
+            el.style.setProperty('--ly', y + 'px');
+            if (el.dataset.lit !== '1') el.dataset.lit = '1';
           }
           for (const prev of litElsRef.current) {
             if (!nextLit.has(prev)) delete prev.dataset.lit;
@@ -2818,12 +3159,12 @@ export function CreateCanvas({
           proximityRafRef.current = 0;
         }
         proximityPtRef.current = null;
-        if (viewportRef.current) delete viewportRef.current.dataset.pointerIn;
+        if (cursorLight.current) cursorLight.current.hidden = true;
         for (const prev of litElsRef.current) delete prev.dataset.lit;
         litElsRef.current.clear();
       }}
       onWheel={(e) => {
-        if ((e.target as HTMLElement).closest('textarea, input, select, .cc-popover')) return;
+        if ((e.target as HTMLElement).closest('textarea, input, select, .cc-popover, .video-breakdown')) return;
         if (e.metaKey || e.ctrlKey) {
           e.preventDefault();
           const factor = e.deltaY < 0 ? 1.07 : 0.93;
@@ -2987,6 +3328,7 @@ export function CreateCanvas({
         }
       }}
     >
+      <div ref={cursorLight} className="cc-cursor-light" aria-hidden="true" hidden />
       {/* Stationary Top Canvas View HUD (Zoom-independent: Filters, Collapsible Zones, 4-Type Wire Control, Animatic) */}
       {!isEmpty && (
         <CanvasTopHud
@@ -3137,7 +3479,7 @@ export function CreateCanvas({
           onCapturePairToAiVideo={(sk, pt) => void captureSpatialPairToAiVideo(sk, pt)}
           onCaptureRefToAiImage={(sk, pt) => void captureSpatialRefToAiImage(sk, pt)}
           onSpawnSpatialMultiCam={(sk) => void spawnSpatialMultiCamShots(sk)}
-          onEdit={onEdit}
+          onBreakdown={breakdown}
         />
       )}
 
@@ -3199,10 +3541,29 @@ export function CreateCanvas({
         />
       )}
 
+      {review && reviewSource && createPortal(
+        <div onClick={e=>e.stopPropagation()} onPointerDown={e=>e.stopPropagation()}>
+          <ScriptModal title="再次拆镜" subtitle={'最近一组 ' + review.count + ' 镜 · 当前文稿 ' + review.incoming + ' 行'}
+            onClose={() => setReviewId('')}>
+            <p>{review.blocked || (review.changes.length ? '只更新对应文稿和字幕，保留镜头素材、候选和剪辑时长。' : '文稿与分镜一致，无需重复拆镜。')}</p>
+            {!review.blocked && review.changes.map(row=>
+              <p key={row.label} className="help-copy"><b>{row.label}</b>　{row.before} → {row.after}</p>)}
+            <footer className="modal-footer">
+              <button className="button subtle" onClick={()=>setReviewId('')}>取消</button>
+              <button className="button" onClick={()=>void appendOutline(reviewSource).catch(()=>{})}>追加 {review.incoming} 镜</button>
+              <button className="button primary" disabled={!review.operations.length}
+                onClick={()=>void onEdit('同步文稿与分镜',review.operations).then(()=>setReviewId('')).catch(()=>{})}>
+                更新 {review.changes.length} 镜
+              </button>
+            </footer>
+          </ScriptModal>
+        </div>, document.body)}
       {/* Clean Starter Guide on Empty Canvas (3-Min First-Film Mainlines) */}
       {isEmpty && !subjectModal && (
         <CanvasStarterGuide
-          settings={settings}
+          recent={recentProjects}
+          onOpen={onOpenProject}
+          onStartVideo={() => void startFromPrompt('video')}
           onStartSpatialDirector={() => {
             void addQuickCanvasRigNode(
               'spatial-stage',
@@ -3218,14 +3579,15 @@ export function CreateCanvas({
               }
             });
           }}
-          onCreateScriptNode={() => void createTextNode('')}
+          onCreateScriptNode={() => void startFromPrompt('script')}
           onStartCodeMotion={() =>
             void addQuickCanvasRigNode('whiteboard-sketch', 'whiteboard', '可编程科普图解')
           }
-          onImportAndEdit={onImportMedia}
+          onImportAndEdit={onImportAndEdit}
+          onDemo={onDemo}
           onCreateSubject={() => setSubjectModal({ mode: 'new' })}
           onOpenQuickSetup={onOpenQuickSetup}
-        />
+        >{composer}</CanvasStarterGuide>
       )}
 
       {/* Transformed Infinite World Layer */}
@@ -3343,16 +3705,9 @@ export function CreateCanvas({
               onStartWireDrag={(e, side) => startWireDrag(e, nodeKey, side)}
               onToggleTrace={() => toggleTraceNode(nodeKey)}
               onSelectVariant={(variantId) => setActiveVarByEnt((s) => ({ ...s, [ent.id]: variantId }))}
-              onTextDraftChange={(val) => setTextDrafts((prev) => ({ ...prev, [ent.id]: val }))}
-              onTextDraftClear={(expectedVal) =>
-                setTextDrafts((prev) => {
-                  if (!(ent.id in prev)) return prev;
-                  if (expectedVal !== undefined && prev[ent.id] !== expectedVal) return prev;
-                  const next = { ...prev };
-                  delete next[ent.id];
-                  return next;
-                })
-              }
+              onTextDraftChange={(val, composing) => drafts.change(ent, val, composing)}
+              onSaveText={() => drafts.flush()}
+              onBreakdown={breakdown}
               onRigExplodeDraftChange={(val) =>
                 setRigExplodeDrafts((prev) => {
                   if (val === undefined) {
@@ -3513,6 +3868,17 @@ export function CreateCanvas({
             <CanvasGeneratorNodeCard
               key={nodeKey}
               node={genNode}
+              placement={{sequence,onPlace:async (asset,clipId)=>{
+                const planned=planVisualPlacement(sequence,asset,clipId);
+                const ops:EditOperation[]=[planned.operation];
+                if(collapsedZoneSet.has('shots'))ops.push({type:'updateProject',changes:{
+                  canvasCollapsedZones:(project.canvasCollapsedZones||[]).filter(z=>z!=='shots'),
+                }});
+                await onEdit(clipId?'采用生成版本':'生成结果加入分镜',ops);
+                setRevealShot(planned.clipId);
+                onSelectClip(planned.clipId);
+                onSeek(planned.start);
+              }}}
               pos={pos}
               project={project}
               settings={settings}
@@ -3628,7 +3994,7 @@ export function CreateCanvas({
                 });
               }}
               onTweakShotWithAgent={(_sh, draftPrompt) => {
-                setOmnibarDraft(draftPrompt);
+                onFloatingPromptChange(draftPrompt);
                 requestAnimationFrame(() => omnibarInputRef.current?.focus());
               }}
               onJumpToEdit={(clipId, startFrame) => {
@@ -3661,6 +4027,7 @@ export function CreateCanvas({
 
         {/* Clickable Bezier Wire Label Pills (only visible when related node/wire is hovered or selected) */}
         <CanvasWirePillsSvg
+          selectedNodeKey={primarySelectedId}
           wires={filteredWires}
           hoveredNodeKey={hoveredNodeKey}
           wireDrag={wireDrag}
@@ -3676,187 +4043,7 @@ export function CreateCanvas({
       {/* Unified Bottom Responsive Bar: Center Omnibar + Right Utility Controls (Zero Collision at Any Width) */}
       <div className="cc-bottom-bar">
         <div className="cc-bottom-spacer" aria-hidden="true" />
-        {!rightAgentOpen ? (
-          (() => {
-            const singleRefs = selectedNodeIds.length > 0 ? collectRefsFromNodeKeys(selectedNodeIds) : [];
-            const selectedShot =
-              primarySelectedId?.startsWith('shot:')
-                ? shots.find((s) => `shot:${s.id}` === primarySelectedId)
-                : undefined;
-            const activeVal = omnibarDraft || floatingPrompt;
-
-            const handleSlashAction = (cmd: OmnibarSlashAction) => {
-              const text = activeVal.replace(/^\/\S*\s*/, '').trim();
-              if (cmd === 'tidy') {
-                void tidyCanvasNodes();
-                return;
-              }
-              if (cmd === 'new-text') {
-                void createTextNode(text);
-                setOmnibarDraft('');
-                onFloatingPromptChange('');
-                return;
-              }
-              if (cmd === 'gen-image') {
-                const inputs: CanvasGeneratorInput[] = visualSelection.sourceNodeKeys
-                  .slice(0, 6)
-                  .map((k, idx) => ({ nodeKey: k, slot: idx === 0 ? 'subject' : 'style' }));
-                void spawnGeneratorNode({
-                  use: 'image',
-                  action: inputs.length >= 2 ? 'multi-ref-image' : inputs.length === 1 ? 'image-edit' : 'text-to-image',
-                  inputs,
-                  prompt: text || undefined,
-                  placement: inputs.length > 0 ? visualSelection.anchorPlacement : viewportCenterWorld(),
-                });
-                setOmnibarDraft('');
-                onFloatingPromptChange('');
-                return;
-              }
-              if (cmd === 'gen-video') {
-                const imgKeys = visualSelection.sourceNodeKeys;
-                const inputs: CanvasGeneratorInput[] =
-                  imgKeys.length === 2
-                    ? [
-                        { nodeKey: imgKeys[0], slot: 'first-frame' },
-                        { nodeKey: imgKeys[1], slot: 'last-frame' },
-                      ]
-                    : imgKeys.slice(0, 4).map((k, idx) => ({
-                        nodeKey: k,
-                        slot: idx === 0 ? 'first-frame' : 'subject',
-                      }));
-                void spawnGeneratorNode({
-                  use: 'video',
-                  action: imgKeys.length === 2 ? 'first-last-video' : imgKeys.length >= 3 ? 'ref-video' : 'image-to-video',
-                  inputs,
-                  prompt: text || undefined,
-                  placement: inputs.length > 0 ? visualSelection.anchorPlacement : viewportCenterWorld(),
-                });
-                setOmnibarDraft('');
-                onFloatingPromptChange('');
-                return;
-              }
-              if (cmd === 'gen-speech') {
-                void spawnGeneratorNode({
-                  use: 'speech',
-                  action: 'tts',
-                  prompt: text,
-                  placement: viewportCenterWorld(),
-                });
-                setOmnibarDraft('');
-                onFloatingPromptChange('');
-                return;
-              }
-              if (cmd === 'breakdown') {
-                if (text.includes('\n')) {
-                  const ops = scriptOutlineToShotOperations(sequence, text, undefined, upstreamEntities);
-                  if (ops.length) {
-                    void onEdit('从指令舱脚本拆解分镜', ops);
-                    setOmnibarDraft('');
-                    onFloatingPromptChange('');
-                  }
-                } else {
-                  onSendCanvasInstruction(
-                    text
-                      ? `请围绕以下创意主题为当前分支拆解生成多镜头分镜脚本、字幕与匹配画面：${text}`
-                      : '请根据当前画布上的剧本与设定资产拆解生成多镜头分镜序列。',
-                    selectedShot?.anchorClip,
-                  );
-                  setOmnibarDraft('');
-                  onFloatingPromptChange('');
-                }
-              }
-            };
-
-            const handleOmnibarSubmit = async () => {
-              const text = activeVal.trim();
-              if (!text) return;
-              // Fast 0-cost local intent check (and optional System 1 router when explicitly enabled)
-              let intent: OmnibarLocalIntent = 'agent';
-              const localHit = routeOmnibarLocally(text);
-              if (localHit.intent !== 'agent' && localHit.confidence >= 0.85) {
-                intent = localHit.intent;
-              } else if (
-                settings?.system1 &&
-                settings.system1.mode !== 'off' &&
-                settings.system1.features?.omnibarRouter
-              ) {
-                try {
-                  const res = await window.cocraft.call<{ intent: OmnibarLocalIntent; confidence: number }>(
-                    'system1.routeOmnibar',
-                    { text },
-                  );
-                  if (res?.intent && res.intent !== 'agent' && res.confidence >= 0.75) {
-                    intent = res.intent;
-                  }
-                } catch {
-                  intent = 'agent';
-                }
-              }
-              if (intent === 'tidy') {
-                void tidyCanvasNodes();
-                setOmnibarDraft('');
-                onFloatingPromptChange('');
-                return;
-              }
-              if (intent === 'new-text') {
-                const cleaned = text.replace(/^(新建|加一个?|创建)(文本|便签|剧本|脚本)(卡|节点)?[:：]?\s*/i, '').trim();
-                void createTextNode(cleaned);
-                setOmnibarDraft('');
-                onFloatingPromptChange('');
-                return;
-              }
-              if (intent === 'breakdown' && text.includes('\n')) {
-                const ops = scriptOutlineToShotOperations(sequence, text, undefined, upstreamEntities);
-                if (ops.length) {
-                  void onEdit('从指令舱脚本拆解分镜', ops);
-                  setOmnibarDraft('');
-                  onFloatingPromptChange('');
-                  return;
-                }
-              }
-              if (intent === 'reframe-vertical' && onAutoReframeVertical) {
-                void onAutoReframeVertical();
-                setOmnibarDraft('');
-                onFloatingPromptChange('');
-                return;
-              }
-              const ctxPrefix =
-                singleRefs.length > 0 || chatRefs.length > 0
-                  ? `参考上下文（${[...chatRefs, ...singleRefs].map((r) => `@${r.label}`).join('、')}）：`
-                  : '';
-              onSendCanvasInstruction(`${ctxPrefix}${text}`, selectedShot?.anchorClip);
-              setOmnibarDraft('');
-              onFloatingPromptChange('');
-            };
-
-            return (
-              <div className="cc-bottom-dock" onPointerDown={(e) => e.stopPropagation()}>
-                <CanvasOmnibar
-                  aiBusy={aiBusy}
-                  value={activeVal}
-                  onChange={(val) => {
-                    setOmnibarDraft(val);
-                    onFloatingPromptChange(val);
-                  }}
-                  onSubmit={handleOmnibarSubmit}
-                  onSlashAction={handleSlashAction}
-                  inputRef={omnibarInputRef}
-                  chatRefs={chatRefs}
-                  singleRefs={singleRefs}
-                  onRemoveChatRef={onRemoveChatRef}
-                  onRemoveCanvasRef={(key) => setSelectedNodeIds((prev) => prev.filter((k) => k !== key))}
-                  onAttachSelectedToChat={
-                    onAddRefsToChat && singleRefs.length > 0
-                      ? () => onAddRefsToChat(singleRefs, false)
-                      : undefined
-                  }
-                />
-              </div>
-            );
-          })()
-        ) : (
-          <div className="cc-bottom-spacer" aria-hidden="true" />
-        )}
+        {isEmpty && !subjectModal ? <div /> : composer}
 
         {/* Bottom-Right TapNow 3-in-1 Utility Capsule + Popover Minimap */}
         <CanvasUtilityControls
@@ -3885,7 +4072,7 @@ export function CreateCanvas({
           onNavigate={setQuickLookKey}
           onClose={() => setQuickLookKey(null)}
           onJumpToEdit={(clipId, startFrame) => {
-            onSelectClip(clipId);
+            onSelectClip(clipId || null);
             onSeek(startFrame);
             onSwitchToEdit();
           }}
@@ -3895,6 +4082,8 @@ export function CreateCanvas({
       {/* In-Canvas Storyboard Animatic Player */}
       {animaticOpen && shots.length > 0 && (
         <CanvasAnimaticModal
+          key={sequence.id}
+          fonts={fonts}
           project={project}
           sequence={sequence}
           shots={shots}
@@ -3906,7 +4095,7 @@ export function CreateCanvas({
           onClose={() => setAnimaticOpen(false)}
           onEdit={onEdit}
           onJumpToEdit={(clipId, startFrame) => {
-            onSelectClip(clipId);
+            onSelectClip(clipId || null);
             onSeek(startFrame);
             onSwitchToEdit();
           }}

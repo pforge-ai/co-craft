@@ -1,3 +1,5 @@
+import { findTrackForClip,resolveSequenceTracks } from '../src/core/tracks';
+import { videoMediaIssue, quoteVideo } from '../src/core/videoDelivery';
 import { nativeImage } from 'electron';
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
@@ -26,6 +28,10 @@ import { uid } from '../src/core/project';
 import { findFreeCanvasPlacement } from '../src/lib/canvasLayout';
 import {
   modelUses,
+  isMagi,
+  validateVideoReferences,
+  isHappyWan,
+  parseHappyWanEndpoint,
   selectedModel,
   normalizeProviderUrl as providerBase,
   dashscopeEndpoints,
@@ -152,7 +158,10 @@ function endpoint(
   path: string,
   baseKind: ProviderRequestOptions['baseKind'] = 'default',
 ) {
-  if (provider.protocol === 'dashscope') {
+  if (provider.protocol === 'sandai' && path.startsWith('contents/')) {
+    return providerBase(provider.baseUrl) + '/compatible/ark/api/v3/' + path;
+  }
+  if (provider.protocol === 'dashscope' || provider.protocol === 'happywan') {
     const { nativeBase, compatBase } = dashscopeEndpoints(provider.baseUrl);
     return (baseKind === 'native' ? nativeBase : compatBase) + '/' + path;
   }
@@ -612,6 +621,14 @@ export class GenerationService {
       provider.apiKey = current.apiKey;
     if (provider.requiresKey && !provider.apiKey) throw new Error('请为此服务地址填写 API Key');
     try {
+      if (provider.protocol === 'sandai') {
+        const account = await (await request(provider, 'v1/balance')).json();
+        if (typeof account?.availableBalance !== 'string') throw new Error('Sand AI 组织鉴权响应异常');
+        return { models: [], verified: true, message: 'Sand AI 组织鉴权成功，未验证视频生成权限' };
+      }
+      if (provider.protocol === 'happywan') {
+        return { models: [], verified: false, message: 'HappyWan 使用业务空间专属地址，首次生成时验证权限。' };
+      }
       const models: { id: string; name: string }[] = [];
       const seen = new Set<string>();
       let cursor = '';
@@ -661,7 +678,7 @@ export class GenerationService {
     const project = await store.project();
     this.stores.set(store.path, store);
     const assets = [...project.assets, ...(options.assets || [])];
-    const { provider, model } = await this.settings.resolve(input.use, input.modelId, project.modelDefaults);
+    const { provider, model, settings } = await this.settings.resolve(input.use, input.modelId, project.modelDefaults);
     if (provider.protocol !== 'system') providerBase(provider.baseUrl);
     const resolved = {
       provider,
@@ -841,6 +858,40 @@ export class GenerationService {
       }
     }
 
+    if (req.use === 'video' && (provider.protocol === 'sandai' || provider.protocol === 'happywan' ||
+        isMagi(model.modelId) || isHappyWan(model.modelId))) {
+      const magi = provider.protocol === 'sandai';
+      if ((magi && !isMagi(model.modelId)) || (provider.protocol === 'happywan' && !isHappyWan(model.modelId))) {
+        throw new Error('此连接与视频模型不匹配，请在设置中选择该服务的推荐模型');
+      }
+      if (isMagi(model.modelId) && !magi) throw new Error('请在快速配置中添加 Sand AI · Magi 连接');
+      if (isHappyWan(model.modelId) && provider.protocol !== 'happywan' && !parseHappyWanEndpoint(provider.baseUrl)) {
+        throw new Error('请在快速配置中添加 HappyWan 业务空间，普通百炼地址不支持该模型');
+      }
+      validateVideoReferences(model, refIds.length, refVideoIds.length, refAudioIds.length, Boolean(lastFrameId));
+      const options = { ...resolved.model.parameters, ...req.parameters };
+      const seconds = Number(req.seconds ?? options.duration ?? 5);
+      if (!caps.durationRange) throw new Error('请核对视频模型与接口协议');
+      const [min, max] = caps.durationRange;
+      if (seconds !== -1 && (!Number.isInteger(seconds) || seconds < min || seconds > max))
+        throw new Error('视频时长须为 ' + min + '–' + max + ' 的整数秒，或选择智能时长');
+      const resolution = String(req.resolution || options.resolution || '').toLowerCase();
+      if (resolution && !caps.resolutions?.some((r) => r.toLowerCase() === resolution))
+        throw new Error('该模型仅支持 ' + caps.resolutions?.join(' / '));
+      const ratio = String(req.aspectRatio || options.ratio || '');
+      if (ratio && !caps.aspectRatios?.includes(ratio)) throw new Error('该模型不支持所选视频比例');
+      if (Array.from(req.prompt || '').length > (magi ? 15000 : 25000)) throw new Error('提示词超出模型长度上限');
+      const clipsFor = (ids: string[]) => ids.map((id) => assets.find((a) => a.id === id)!);
+      const videoAssets = clipsFor(refVideoIds);
+      const audioAssets = clipsFor(refAudioIds);
+      const issue = videoMediaIssue(model, provider, settings.mediaStorage, videoAssets, audioAssets);
+      if (issue) throw new Error(issue);
+      for (const clip of [...videoAssets, ...audioAssets]) {
+        const maxMB = clip.kind === 'video' ? 200 : 15;
+        if ((await stat(clip.path)).size > maxMB * 1_000_000)
+          throw new Error(clip.name + ' 超过参考素材大小限制 ' + maxMB + ' MB');
+      }
+    }
     const hasAnyMediaRef = refIds.length + refVideoIds.length + refAudioIds.length > 0;
     const missingRequiredRef =
       caps.supportsMotionVideo || caps.supportsDriverAudio
@@ -1067,7 +1118,13 @@ export class GenerationService {
           modelId: model.modelId,
           modelName: model.name,
           prompt: req.prompt,
-          parameters: p,
+          parameters: req.use!=='video'? p : {
+            ...p,
+            ...(req.seconds!==undefined ? { duration:req.seconds }:{}),
+            ...(req.resolution ? { resolution:req.resolution }:{}),
+            ...(req.aspectRatio ? { ratio:req.aspectRatio }:{}),
+            ...(req.generateAudio!==undefined ? { [model.adapter==='dashscope-video'?'audio':'generate_audio']:req.generateAudio }:{}),
+          },
           referenceAssetId: req.referenceAssetId,
           ...(req.referenceAssetIds?.length ? { referenceAssetIds: req.referenceAssetIds } : {}),
           ...(req.referenceVideoAssetIds?.length ? { referenceVideoAssetIds: req.referenceVideoAssetIds } : {}),
@@ -1076,6 +1133,30 @@ export class GenerationService {
           jobId: job.id,
         };
         asset.source = source;
+        if (req.use === 'video' && asset.kind === 'video') {
+          const usage = job.remote?.videoUsage;
+          const input =
+            usage?.input ??
+            job.generation.assets.filter((a) => a.kind === 'video').reduce((sum, a) => sum + a.duration, 0);
+          const output = usage?.output ?? asset.duration;
+          const resolution = usage?.resolution || req.resolution || String(p.resolution || '') || undefined;
+          const quote = quoteVideo({
+            provider,
+            modelId: model.modelId,
+            inputSeconds: input,
+            seconds: output,
+            resolution,
+          });
+          asset.videoDelivery = {
+            modelId: model.modelId,
+            input,
+            output,
+            resolution,
+            reported: !!usage,
+            elapsedSeconds: Math.max(0, Math.round((Date.now() - Date.parse(job.createdAt)) / 100) / 10),
+            ...(quote ? { estimate: quote.label, priceDate: quote.date } : {}),
+          };
+        }
         // Automatically attach canvas lineage refs so generated cards auto-wire to upstream references & source nodes
         const derivedFrom: AssetLineageRef[] = [];
         const seenAssetRefs = new Set<string>();
@@ -1302,10 +1383,12 @@ export class GenerationService {
           attachment = { applied: false, reason: '原成片分支已删除，生成结果已收入项目素材库' };
         } else if (!targetClip) {
           attachment = { applied: false, reason: '原目标镜头已删除，生成结果已收入项目素材库' };
-        } else if (targetClip.locked) {
+        } else if (targetClip.locked || findTrackForClip(targetClip,resolveSequenceTracks(targetSeq))?.locked) {
           attachment = { applied: false, reason: `镜头「${targetClip.name}」已锁定，生成结果已收入项目素材库` };
+        } else if (asset.kind==='video' && Math.floor(asset.duration*targetSeq.fps+1e-6)<targetClip.duration) {
+          attachment = { applied:false, reason:'视频比目标镜头短，已保留原镜头。可从素材库追加新镜头' };
         } else if (alreadyAttached) {
-          attachment = { applied: true, takeId };
+          attachment = { applied: true, takeId, ...(target.mode==='replace'?{reason:'已采用新画面，原版保留在镜头候选中'}:{}) };
         } else {
           const nextNum = (targetClip.takes?.length || 1) + 1;
           const modelLabel = job?.generation?.model?.name || 'AI';
@@ -1325,7 +1408,7 @@ export class GenerationService {
             take,
             activate: target.mode === 'replace',
           });
-          attachment = { applied: true, takeId };
+          attachment = { applied: true, takeId, ...(target.mode==='replace'?{reason:'已采用新画面，原版保留在镜头候选中'}:{}) };
         }
       }
 
@@ -1626,6 +1709,7 @@ export class GenerationService {
           aspectRatio: req.aspectRatio,
           seconds: req.seconds,
           generateAudio: req.generateAudio,
+          prepareSignal: AbortSignal.any([receipt,signal]),
           signal: receipt,
         },
         http,
@@ -1674,7 +1758,8 @@ export class GenerationService {
       }
 
       signal.throwIfAborted();
-      const remote = { ...job.remote!, status: pollRes.status };
+      const remote = { ...job.remote!, status: pollRes.status,
+        ...(pollRes.videoUsage && isHappyWan(model.modelId) ? {videoUsage:pollRes.videoUsage} : {}) };
       if (pollRes.status === 'succeeded') {
         await this.jobs.update(job, { remote });
         finished = { videoUrl: pollRes.videoUrl, streamPath: pollRes.streamPath };

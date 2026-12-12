@@ -122,6 +122,16 @@ export class AgentHost {
   ): Promise<{ queued: true } | { runId: string }> {
     const existing = this.runs.get(taskId);
     if (existing?.active && !existing.finished) {
+      if (
+        scope &&
+        existing.scope?.strict &&
+        (!scope.strict ||
+          scope.sequenceId !== existing.scope.sequenceId ||
+          (existing.scope.clipIds?.length &&
+            (!scope.clipIds?.length || scope.clipIds.some((id) => !existing.scope!.clipIds!.includes(id)))))
+      ) {
+        throw new Error('运行中的任务不能扩大修改范围，请停止后重新提交');
+      }
       // Flush any streamed assistant text before appending the user's mid-run steer so history stays strictly chronological.
       if (existing.text.trim() || existing.thinking.trim()) {
         existing.task.messages.push({

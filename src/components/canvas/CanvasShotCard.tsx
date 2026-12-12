@@ -1,3 +1,4 @@
+import { MediaCompare } from '../MediaCompare';
 import React, { useState } from 'react';
 import {
   ArrowLeft,
@@ -133,7 +134,33 @@ export const CanvasShotCard = React.memo(function CanvasShotCard({
   onCancelJob,
   onEdit,
 }: CanvasShotCardProps) {
+  const [comparing,setComparing]=useState(false);
   const [thumbHovered, setThumbHovered] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const canPreview = shot.compositeClips.some(c => c.kind === 'video' && c.props.freezeFrame === undefined);
+  React.useEffect(() => {
+    if (!thumbHovered || !canPreview || document.documentElement.dataset.motion === 'off' ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    // Skip cards the cursor only passes over. Only the video expires, not the take controls.
+    const start = window.setTimeout(() => {
+      if (!document.hidden && document.hasFocus()) setPreviewing(true);
+    }, 180);
+    const stop = () => {
+      clearTimeout(start);
+      setPreviewing(false);
+    };
+    const end = window.setTimeout(stop, 180 + Math.min(6000, 1000 * shot.duration / sequence.fps));
+    const off = window.cocraft.on('suspend-hover', stop);
+    window.addEventListener('blur', stop);
+    document.addEventListener('visibilitychange', stop);
+    return () => {
+      stop();
+      clearTimeout(end);
+      off();
+      window.removeEventListener('blur', stop);
+      document.removeEventListener('visibilitychange', stop);
+    };
+  }, [thumbHovered, canPreview, shot.duration, sequence.fps]);
   const [staleMenuOpen, setStaleMenuOpen] = useState(false);
 
   const nodeKey = `shot:${shot.id}`;
@@ -455,6 +482,19 @@ export const CanvasShotCard = React.memo(function CanvasShotCard({
         </div>
       )}
 
+      {comparing && takes.length > 1 && <MediaCompare title={'镜头 ' + shot.index + ' · 比较候选'}
+        origin={previewOrigin} duration={shot.duration/sequence.fps} onClose={()=>setComparing(false)}
+        items={[...takes].sort((a,b)=>Number(b.id===c.activeTakeId)-Number(a.id===c.activeTakeId)).map(t=>{
+          const active = t.id===c.activeTakeId;
+          const alt = active ? c : {...c,kind:t.kind,assetId:t.assetId,componentId:t.componentId,sourceIn:t.sourceIn,props:t.props};
+          return {id:t.id,label:(active?'当前 · ':'')+t.label,
+            asset:project.assets.find(a=>a.id===alt.assetId),offset:alt.sourceIn/sequence.fps,speed:Number(alt.props.playbackRate||1),
+            preview:<ShotCompositeThumb project={project} sequence={sequence} previewOrigin={previewOrigin}
+              shot={{...shot,anchorClip:alt,compositeClips:shot.compositeClips.map(x=>x.id===c.id?alt:x)}}/>,
+            use:active || c.locked ? undefined : ()=>onEdit('采用镜头候选「'+t.label+'」',[
+              {type:'switchClipTake',sequenceId:sequence.id,clipId:c.id,takeId:t.id}
+            ])};
+        })}/>}
       {takeMenuOpen && (
         <div className="cc-popover cc-take-menu" onClick={(e) => e.stopPropagation()}>
           <button type="button" onClick={() => onAddCandidateTake(shot, 'seecode-architecture')}>
@@ -649,7 +689,7 @@ export const CanvasShotCard = React.memo(function CanvasShotCard({
             sequence={sequence}
             shot={shot}
             previewOrigin={previewOrigin}
-            hoverPlay={thumbHovered}
+            hoverPlay={thumbHovered && previewing}
           />
           {activeJob && (
             <div
@@ -899,6 +939,7 @@ export const CanvasShotCard = React.memo(function CanvasShotCard({
               ) : null}
 
               <div className="cc-takes">
+                {takes.length>1 && <button type="button" onClick={()=>setComparing(true)}>对比</button>}
                 {takes.map((t, ti) => {
                   const isAct = c.activeTakeId === t.id;
                   return (

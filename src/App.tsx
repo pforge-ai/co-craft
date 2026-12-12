@@ -20,6 +20,7 @@ import { JobsPopover } from './components/JobsPopover';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { TranscriptPanel } from './components/TranscriptPanel';
 import { WorkbenchTitlebar } from './components/WorkbenchTitlebar';
+import { useCanvasDrafts } from './hooks/useCanvasDrafts';
 import { useWorkbenchLayout } from './hooks/useWorkbenchLayout';
 import { useAgentComposer } from './hooks/useAgentComposer';
 import { useWorkbenchDialogs, type WorkbenchDialog as Dialog } from './hooks/useWorkbenchDialogs';
@@ -137,7 +138,7 @@ import {
   prepareScopedComponentOperations,
   splitOperations,
   timecode,
-  transcriptToCaptionClips,
+  captionsForPlacement,
   uid,
 } from './core/project';
 import { mediaUrl } from './composition/Film';
@@ -184,6 +185,7 @@ export function App() {
   const [tcDraft, setTcDraft] = useState('');
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
   const [fatal, setFatal] = useState('');
+  const [motionSource,setMotionSource] = useState('');
   const [busy, setBusy] = useState('');
   const [zoom, setZoom] = useState(100);
   const [snap, setSnap] = useState(true);
@@ -374,10 +376,13 @@ export function App() {
     void api<ProjectSummary[]>('project.list').then(setProjects);
   }, []);
 
+  const drafts = useCanvasDrafts(envRef, queue, accept, notify);
+  const flushDrafts = drafts.flush;
   const work = useCallback(
     async <T,>(label: string, fn: () => Promise<T>): Promise<T | undefined> => {
       setBusy(label);
       try {
+        await flushDrafts();
         return await fn();
       } catch (e) {
         notify(errorText(e), true);
@@ -385,7 +390,7 @@ export function App() {
         setBusy('');
       }
     },
-    [notify],
+    [notify, flushDrafts],
   );
 
   const targetOrigin = boot?.previewOrigin ? new URL(boot.previewOrigin).origin : '*';
@@ -501,10 +506,20 @@ export function App() {
     [accept, notify],
   );
 
+  // A visit to a sample or recent project must not discard an unsent idea or mix projects.
+  const unsentPrompts = useRef(new Map<string,string>());
+  const currentPrompt = useRef(prompt);
+  currentPrompt.current = prompt;
   const switchProject = async (next: ProjectEnvelope) => {
+    const previous = env?.project.id;
+    if (previous) {
+      if (currentPrompt.current) unsentPrompts.current.set(previous, currentPrompt.current);
+      else unsentPrompts.current.delete(previous);
+    }
     pause();
     stopAllAudioPreviews();
     accept(next);
+    setMotionSource('');
     const savedUi = readProjectUi(next.project.id);
     const restoredSeq =
       (savedUi?.sequenceId && next.project.sequences.find((s) => s.id === savedUi.sequenceId)) ||
@@ -542,7 +557,7 @@ export function App() {
     setToast(null);
     setShowBrief(false);
     setModelOverride('');
-    setPrompt('');
+    setPrompt(unsentPrompts.current.get(next.project.id) ?? '');
     setJobsOpen(false);
     setResultJob(undefined);
     setGenerationDraft({ use: 'image' });
@@ -724,9 +739,27 @@ export function App() {
     return () => media.removeEventListener('change', change);
   }, [settings?.theme, settings?.glass, settings?.glow, settings?.glowColor, settings?.motionEffects]);
 
+  const timebase = useRef<{ projectId: string; sequenceId: string; fps: number } | null>(null);
   useEffect(() => {
-    if (env && !playing) setPreviewProject(env.project);
-  }, [env?.project.revision, env?.project.id, playing]);
+    if (!env) return;
+    const s = env.project.sequences.find((s) => s.id === sequenceId);
+    const previous = timebase.current;
+    if (
+      s &&
+      previous?.projectId === env.project.id &&
+      previous.sequenceId === s.id &&
+      previous.fps !== s.fps
+    ) {
+      // Keep the same instant across frame-rate edits, including undo/redo.
+      if (playRef.current) pause();
+      const target = Math.min(durationOf(s) - 1, Math.round((frameRef.current * s.fps) / previous.fps));
+      frameRef.current = target;
+      playheadClockRef.current?.set(target);
+      setFrame(target);
+    }
+    timebase.current = s ? { projectId: env.project.id, sequenceId: s.id, fps: s.fps } : null;
+    if (!playing) setPreviewProject(env.project);
+  }, [env?.project.revision, env?.project.id, sequenceId, playing, pause]);
 
   useEffect(() => {
     if (!boot?.previewOrigin) return;
@@ -806,6 +839,7 @@ export function App() {
 
   const changeSequence = (id: string) => {
     pause();
+    setChatRefs(refs => refs.filter(ref => !ref.clipId && ref.kind !== 'clip'));
     setSequenceId(id);
     setSelected(null);
     setSelectedIds([]);
@@ -1125,6 +1159,8 @@ export function App() {
   const openDemo = () =>
     work('打开示例工程', async () => {
       await switchProject(await api<ProjectEnvelope>('project.demo'));
+      if (window.innerWidth <= 1140) setShowNav(false);
+      notify('已新建《相位之间》 · 按空格播放，可直接修改和导出');
       setDialog(null);
     });
 
@@ -1132,6 +1168,40 @@ export function App() {
     openDialog('new-task');
     setPrompt(text);
   };
+
+  const openProject = (path?: string) => void work(path ? '切换工程' : '打开工程', async () => {
+    const e = await api<ProjectEnvelope | null>('project.open', path ? { path } : undefined);
+    if (e) await switchProject(e);
+  });
+
+  const importAndEdit = () =>
+    work('导入剪辑', async () => {
+      if (!project || !sequence) return;
+      const previous = new Set(project.assets.map((a) => a.id));
+      const next = await api<ProjectEnvelope | null>('media.import');
+      if (!next) return;
+      accept(next);
+      const added = next.project.assets.filter((a) => !previous.has(a.id) && a.kind !== 'model-3d');
+      if (!added.length) {
+        setShowNav(true);
+        notify('已导入素材，可从素材栏拖入时间线');
+        return;
+      }
+      let cursor = 0;
+      const ops: EditOperation[] = added.map((asset) => {
+        const clip = newClip(asset.kind === 'model-3d' ? 'shape' : asset.kind, cursor, asset.id);
+        clip.name = asset.name;
+        clip.duration = Math.max(1, Math.floor((asset.kind === 'image' ? 5 : asset.duration) * sequence.fps));
+        if (asset.kind === 'audio') clip.audioAttachMode = 'timeline';
+        cursor += clip.duration;
+        return { type: 'addClip', sequenceId: sequence.id, clip };
+      });
+      await edit('导入并加入时间线', ops);
+      switchMode('edit');
+      if (ops[0].type === 'addClip') selectClip(ops[0].clip.id);
+      seek(0);
+      notify('已加入时间线 · 空格播放');
+    });
 
   const importMedia = () =>
     work('正在导入素材', async () => {
@@ -1289,13 +1359,12 @@ export function App() {
         void edit('清除入出点区间', [
           { type: 'updateSequence', sequenceId: sequence.id, changes: { inFrame: null, outFrame: null } },
         ]);
-        post('setLoopRange', { clear: true });
         notify('已清除入出点区间 (I/O)');
         return;
       }
       const f = Math.max(0, Math.round(frameRef.current));
       const nextIn = edge === 'in' ? f : sequence.inFrame ?? 0;
-      const nextOut = edge === 'out' ? f : sequence.outFrame ?? Math.max(f, duration - 1);
+      const nextOut = edge === 'out' ? f : sequence.outFrame ?? Math.max(f + 1, duration);
       const clampedIn = Math.min(nextIn, nextOut);
       const clampedOut = Math.max(nextIn, nextOut);
       void edit(edge === 'in' ? `设入点 I (${timecode(f, sequence.fps)})` : `设出点 O (${timecode(f, sequence.fps)})`, [
@@ -1305,7 +1374,6 @@ export function App() {
           changes: { inFrame: clampedIn, outFrame: clampedOut },
         },
       ]);
-      post('setLoopRange', { inFrame: clampedIn, outFrame: clampedOut, loop: true });
       notify(edge === 'in' ? `已设入点 I · ${timecode(f, sequence.fps)}` : `已设出点 O · ${timecode(f, sequence.fps)}`);
     },
     [sequence, duration, edit, post, notify],
@@ -1485,7 +1553,17 @@ export function App() {
       );
       return;
     }
-    const activeScope = scopeClipOverride ?? scope;
+    let activeScope = scopeClipOverride ?? scope;
+    let runRefs = chatRefs;
+    const trialRequested = effectiveRawText.includes('/新建分支试剪');
+    if (task?.status === 'running' && (trialRequested || task.sequenceId !== sequence.id)) {
+      notify('请先停止或等待当前任务，再切换试剪范围', true);
+      return;
+    }
+    if (activeScope && !sequence.clips.some((c) => c.id === activeScope!.id)) {
+      notify('引用的镜头已变化，请重新选择', true);
+      return;
+    }
     const attachmentsToSend = [...composerAttachments];
     const skillsToSend = [...activeComposerSkills];
     sending.current = true;
@@ -1493,21 +1571,42 @@ export function App() {
       await work('提交给 Agent', async () => {
         let targetSeq = sequence;
         let text = effectiveRawText;
-        let isBranchTrial = false;
+        let isBranchTrial = Boolean(sequence.parentSequenceId && !sequence.isMainBranch);
 
         // If user invoked /新建分支试剪, fork an experimental branch AND lock task + server scope strictly to it!
-        if (text.includes('/新建分支试剪')) {
+        if (trialRequested) {
           isBranchTrial = true;
           const newSeqId = uid('seq');
           const bName = `${sequence.name}-试剪-${envRef.current?.project.sequences.length || 1}`;
           await edit(`派生实验分支「${bName}」`, [
-            { type: 'forkSequenceBranch', sourceSequenceId: sequence.id, newSequenceId: newSeqId, branchName: bName },
+            {
+              type: 'forkSequenceBranch',
+              sourceSequenceId: sequence.id,
+              newSequenceId: newSeqId,
+              branchName: bName,
+              preserveLocks: true,
+            },
           ]);
           const found = envRef.current?.project.sequences.find((s) => s.id === newSeqId);
-          if (found) {
-            targetSeq = found;
-            setSequenceId(newSeqId);
-          }
+          if (!found) throw new Error('创建试剪版本失败，原版未改动');
+          targetSeq = found;
+          const mapped = (id: string) => {
+            const match = found.clips.find((c) => c.parentClipId === id);
+            if (!match) throw new Error('试剪版本中未找到引用的镜头，请重新选择');
+            return match;
+          };
+          activeScope = activeScope ? mapped(activeScope.id) : null;
+          runRefs = chatRefs.map((ref) => {
+            const id = ref.clipId || (ref.kind === 'clip' ? ref.id : undefined);
+            if (!id) return ref;
+            const nextId = mapped(id).id;
+            return { ...ref, clipId: nextId, id: ref.kind === 'clip' ? nextId : ref.id };
+          });
+          setScope(activeScope);
+          setChatRefs(runRefs);
+          setSelected(null);
+          setSelectedIds([]);
+          setSequenceId(newSeqId);
           text = text.replace('/新建分支试剪', '').trim() || '请在这条新建实验分支上优化剪辑节奏。';
         }
 
@@ -1537,17 +1636,22 @@ export function App() {
         if (currentTask.status !== 'running') setConnectingTask(currentTask.id);
         setStream((s) => ({ ...s, [currentTask!.id]: '' }));
         setThinkingStream((s) => ({ ...s, [currentTask!.id]: '' }));
-        const extraClipIds = chatRefs
+        const extraClipIds = runRefs
           .map((r) => r.clipId || (r.kind === 'clip' ? r.id : undefined))
           .filter((id): id is string => Boolean(id));
         const scopedClipIds = Array.from(
-          new Set([...(activeScope ? [activeScope.id] : []), ...extraClipIds]),
+          new Set(
+            activeScope && strictScope
+              ? [activeScope.id]
+              : [...(activeScope ? [activeScope.id] : []), ...extraClipIds],
+          ),
         );
         const editScope: EditScope | undefined =
           isBranchTrial || activeScope || stagePin || extraClipIds.length > 0
             ? {
                 sequenceId: targetSeq.id,
-                clipIds: scopedClipIds.length > 0 ? scopedClipIds : undefined,
+                clipIds: isBranchTrial && !(activeScope && strictScope)
+                  ? undefined : scopedClipIds.length > 0 ? scopedClipIds : undefined,
                 strict: isBranchTrial || (strictScope && !!activeScope),
                 pin: stagePin,
               }
@@ -1564,12 +1668,12 @@ export function App() {
             sequenceId: targetSeq.id,
             branchName: targetSeq.branchName || targetSeq.name,
             frame: frameRef.current,
-            strictScope: strictScope && !!activeScope,
+            strictScope: Boolean(editScope?.strict),
             activeStyleId: project?.activeBrandId,
             reference: activeScope
               ? { clipId: activeScope.id, name: activeScope.name, start: activeScope.start, duration: activeScope.duration }
               : undefined,
-            references: chatRefs.length > 0 ? chatRefs : undefined,
+            references: runRefs.length > 0 ? runRefs : undefined,
             pin: stagePin
               ? { xPercent: stagePin.x, yPercent: stagePin.y, frame: stagePin.frame }
               : undefined,
@@ -2337,6 +2441,28 @@ export function App() {
         localStorage.setItem('cc-thinking-level', level);
         setOpenComposerMenu(null);
       }}
+      onTrialAction={action=>{
+        if(action==='original' && sequence.parentSequenceId) changeSequence(sequence.parentSequenceId);
+        if(action==='preview'){
+          setSpatialStudio(null);
+          switchMode('edit');
+          setRight('agent');
+          pause();seek(0);
+          requestAnimationFrame(play);
+        }
+        if(action==='adopt') void work('采用试剪', async () => {
+          await edit('采用试剪为主片',[{type:'promoteSequenceBranch',sequenceId:sequence.id}]);
+          notify('已将试剪设为主片，原版仍可从顶部切换');
+        });
+        if(action==='copy'){
+          const id=uid('seq');
+          void work('另存试剪', async () => {
+            await edit('另存试剪版本',[{type:'forkSequenceBranch',sourceSequenceId:sequence.id,newSequenceId:id,
+              branchName:sequence.name+' · 副本',preserveLocks:true}]);
+            changeSequence(id);
+          });
+        }
+      }}
       onSend={() => void send()}
     />
   );
@@ -2400,12 +2526,7 @@ export function App() {
         setJobsOpen={setJobsOpen}
         runningJob={Boolean(runningJob)}
         onNewProject={() => openDialog('new-project')}
-        onOpenProject={(path) => {
-          void work(path ? '切换工程' : '打开工程', async () => {
-            const e = await api<ProjectEnvelope | null>('project.open', path ? { path } : undefined);
-            if (e) await switchProject(e);
-          });
-        }}
+        onOpenProject={openProject}
         onToggleBrief={() => {
           setBriefDraft(project.brief);
           setShowBrief((v) => !v);
@@ -2552,6 +2673,10 @@ export function App() {
             {/* Mode 1: Infinite Creation Canvas (Nodes + Bezier Wires + Storyboard Sequence) */}
             {appMode === 'create' && (
               <CreateCanvas
+                fonts={fonts}
+                drafts={drafts}
+                motionSource={motionSource}
+                onMotionHandled={()=>setMotionSource('')}
                 key={project.id}
                 project={project}
                 sequence={sequence}
@@ -2574,6 +2699,10 @@ export function App() {
                 onSeek={seek}
                 onSwitchToEdit={() => switchMode('edit')}
                 onImportMedia={() => void importMedia()}
+                onImportAndEdit={() => void importAndEdit()}
+                onDemo={() => void openDemo()}
+                recentProjects={projects.filter(p=>p.id!==project.id)}
+                onOpenProject={openProject}
                 onEdit={(n, ops) => edit(n, ops).then(() => {})}
                 onUndo={() => void undo()}
                 onRedo={() => void redo()}
@@ -3227,7 +3356,7 @@ export function App() {
                     <Trash2 size={13} />
                   </IconButton>
                   <IconButton
-                    label={clip?.locked ? '解锁片段 L' : '锁定片段 L'}
+                    label={clip?.locked ? '解锁片段 ⌘L' : '锁定片段 ⌘L'}
                     disabled={!clip}
                     active={clip?.locked}
                     onClick={() =>
@@ -3535,8 +3664,12 @@ export function App() {
       )}
       <footer className="statusbar">
         <div>
-          <span className={busy ? 'busy-dot' : 'local-dot'} />
-          {busy || '所有修改已保存'}
+          <span className={busy || drafts.dirty ? 'busy-dot' : 'local-dot'} />
+          {drafts.dirty ? drafts.failure ? (
+            <button title={drafts.failure} onClick={() => void drafts.flush(drafts.failure.includes('另存')).catch(() => {})}>
+              {drafts.failure.includes('另存') ? '文稿有冲突 · 另存草稿' : '文稿未保存 · 重试'}
+            </button>
+          ) : drafts.saving ? '正在保存文稿…' : '文稿未保存' : busy || '所有修改已保存'}
           {pendingVersion && <span>· 预览固定在 v{previewProject?.revision}</span>}
           {appMode === 'edit' && clip && (
             <span className="statusbar-clip-ctx">
@@ -3675,8 +3808,13 @@ export function App() {
               );
             });
           }}
+          onMakeVideo={assetId=>{
+            setMotionSource(assetId);
+            setSpatialStudio(null);
+            switchMode('create');
+          }}
           onShootDirectorShots={async (opts) => {
-            await work(opts.shotIds.length === 1 ? '拍摄当前 3D 镜头' : `批量拍摄 ${opts.shotIds.length} 个 3D 镜头`, async () => {
+            return work(opts.shotIds.length === 1 ? '拍摄当前 3D 镜头' : `批量拍摄 ${opts.shotIds.length} 个 3D 镜头`, async () => {
               const res = await api<{
                 envelope: ProjectEnvelope;
                 assets: Asset[];
@@ -3686,7 +3824,9 @@ export function App() {
               const parts: string[] = [];
               if (res.assets.length > 0) parts.push(`生成 ${res.assets.length} 份素材落入画布`);
               if (res.clipIds.length > 0) parts.push(`串联 ${res.clipIds.length} 段至主序列`);
-              notify(`开机拍摄完成：${parts.join('，') || '已更新镜头单'}`);
+              notify(parts.join('，') || '已更新镜头单');
+              if (opts.motionOutput==='video' && opts.shotIds.length===1)
+                return res.assets.find(a=>a.kind==='video')?.id;
             });
           }}
           onBakeVideo={async (opts) => {
@@ -3749,6 +3889,7 @@ export function App() {
           revision={project.revision}
           onClose={() => setDialog(null)}
           onJumpToIssue={(issue: PreflightIssue) => {
+            if (issue.id === "storyboard-draft") switchMode("edit");
             if (issue.assetId) {
               setShowNav(true);
             }
@@ -3766,7 +3907,9 @@ export function App() {
               setJobs((j) => [job, ...j.filter((x) => x.id !== job.id)]);
               setJobsOpen(true);
               notify(
-                frameRange
+                job.status === 'queued'
+                  ? '已将 v' + job.revision + ' 加入导出队列，可在后台作业中取消。'
+                  : frameRange
                   ? `开始导出 I/O 区间 (${frameRange[0]}–${frameRange[1]}f)，你可以继续编辑。`
                   : '开始导出 v' + project.revision + '，你可以继续编辑。',
               );
@@ -4074,19 +4217,9 @@ export function App() {
                       (c) => c.id === resultClip && c.assetId === resultJob.inputAssetId,
                     );
                     if (!target) return;
-                    const ops: EditOperation[] = (resultJob.result?.segments || []).flatMap((segment) => {
-                      const first = Math.max(target.sourceIn, Math.round(segment.start * sequence.fps)),
-                        last = Math.min(
-                          target.sourceIn + target.duration,
-                          Math.round(segment.end * sequence.fps),
-                        );
-                      if (first >= last || !segment.text.trim()) return [];
-                      const c = newClip('caption', target.start + first - target.sourceIn);
-                      c.duration = last - first;
-                      c.props.text = segment.text;
-                      c.name = segment.text.slice(0, 28);
-                      return [{ type: 'addClip', sequenceId, clip: c } as EditOperation];
-                    });
+                    const ops: EditOperation[] = captionsForPlacement(
+                      target, sequence.fps, resultJob.result?.segments || [],
+                    ).map(clip=>({ type:'addClip', sequenceId, clip }));
                     if (!ops.length) throw new Error('所选片段范围内没有识别到字幕');
                     await edit('添加转录字幕', ops);
                     setDialog(null);

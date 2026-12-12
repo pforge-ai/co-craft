@@ -217,6 +217,8 @@ try {
   assert.ok(modalBox0 && modalBox0.width >= 500 && modalBox0.height >= 420, 'GenerationDialog shell has fixed base dimensions');
   const genPromptVal = await page.locator('.generation-shell textarea').inputValue();
   assert.ok(genPromptVal.includes('第一镜：雨夜街角独自驻足的开场'), 'Shot script passed into AI Generation dialog');
+  assert.equal(genPromptVal.split('雨夜街角独自驻足的开场').length, 2, 'First sentence appears once');
+  assert.ok(!genPromptVal.includes('转身推开书店木门'), 'Other shots stay out of single-shot prompt');
   assert.ok(genPromptVal.includes('@林夏:雨夜风衣态'), 'Bound @Entity:Variant passed into AI Generation dialog');
   const singleRefSel = page.locator('.generation-shell').getByLabel('参考图', { exact: true });
   if (await singleRefSel.count()) {
@@ -310,7 +312,9 @@ try {
 
   // Send /新建分支试剪 on the EXISTING session!
   const agentInput = page.getByLabel('给 Agent 的指令');
-  await agentInput.fill('/新建分支试剪 请在这条实验分支精修首镜名称');
+  await agentInput.fill('请在这条实验分支精修首镜名称');
+  await page.getByRole('button', {name: '新版本试剪'}).click();
+  assert.match(await agentInput.inputValue(), /新建分支试剪/);
   await agentInput.press('Enter');
 
   // Wait for Agent run to finish
@@ -339,6 +343,14 @@ try {
     'Server scope gate rejected attempt to edit main branch during /新建分支试剪',
   );
 
+  const review = page.locator('.trial-review');
+  await review.locator('summary').click();
+  await review.getByText(/调整「实验分支已优化首镜」/).waitFor();
+  assert.match(await review.locator('summary').innerText(), /1 处片段/);
+  await page.screenshot({path:join(auditDir,'trial-review.png')});
+  await review.getByText('回到原版').click();
+  await page.waitForFunction(id => document.querySelector('[aria-label="当前成片分支"]')?.value === id, mainBranch.id);
+  await page.getByLabel('当前成片分支').selectOption(trialBranch.id);
   // Verify v0.5.3 Agent Conversation Grouping (.agent-tool-group) & Composer Redesign (Session Popover, Tight Model/Thinking Pills, Pasted Image Chip, Circular 28x28 Send Button)
   assert.ok((await page.locator('.agent-tool-group').count()) >= 1, 'Agent tool calls grouped cleanly into .agent-tool-group');
   const sendBtnBox = await page.locator('.send-button').boundingBox();

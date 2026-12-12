@@ -1,3 +1,5 @@
+import { openAsBlob } from 'node:fs';
+import type { ProviderConnection } from '../../src/core/types';
 import { translatePromptForProvider } from '../../src/core/promptRefs';
 import {
   mapSizeToAspectRatio,
@@ -6,6 +8,7 @@ import {
   type ImageDriverResult,
   type MediaProviderDriver,
   type ProviderHttp,
+  type EncodedMediaFile,
   type VideoDriverRequest,
   type VideoPollResult,
   type VideoSubmitResult,
@@ -34,6 +37,23 @@ const ARK_STATUS_MAP: Record<string, VideoPollResult['status']> = {
   canceled: 'canceled',
   expired: 'expired',
 };
+
+async function uploadSandAsset(
+  provider: ProviderConnection, file: EncodedMediaFile, http: ProviderHttp, signal: AbortSignal,
+) {
+  await http.onStage(file.kind === 'video' ? '正在上传参考视频至 Sand AI' : '正在上传参考音频至 Sand AI');
+  const form = new FormData();
+  form.set('file', await openAsBlob(file.filePath, { type: file.mime }), file.fileName);
+  const response = await http.request(provider, 'v1/assets', { method: 'POST', body: form, signal });
+  // Sand AI emits an int64 JSON number. Retain its original digits before JS rounds the value.
+  const asset = JSON.parse(await response.text(), (key: string, value: unknown, context?: { source?: string }) =>
+    key === 'id' && typeof value === 'number' ? context?.source : value,
+  );
+  if (typeof asset?.id !== 'string' || !/^[1-9]\d{0,18}$/.test(asset.id)) {
+    throw new Error('Sand AI 未返回有效的素材编号');
+  }
+  return 'asset://' + asset.id;
+}
 
 export const arkDriver: MediaProviderDriver = {
   adapters: ['ark-image', 'ark-video'],
@@ -80,18 +100,20 @@ export const arkDriver: MediaProviderDriver = {
 
   async submitVideo(req: VideoDriverRequest, http: ProviderHttp): Promise<VideoSubmitResult> {
     const { provider, model, prompt, params, references, lastFrame, signal } = req;
+    const magi = provider.protocol === 'sandai';
+    const uploadSignal = req.prepareSignal ?? signal;
     const ratio =
       req.aspectRatio ||
       mapSizeToAspectRatio(req.size) ||
       (req.size && !/^\d+[x*]\d+$/i.test(req.size) ? req.size : undefined) ||
-      (params.ratio ? String(params.ratio) : undefined);
+      (params.ratio ? String(params.ratio) : magi ? '16:9' : undefined);
     const effectiveModelId = resolveArkVideoModelId(model.modelId);
     const rawRes = req.resolution || (params.resolution ? String(params.resolution) : undefined);
-    let resolution = rawRes ? rawRes.trim().toLowerCase() : undefined;
+    let resolution = magi ? '1080p' : rawRes ? rawRes.trim().toLowerCase() : undefined;
     if (/seedance-2-5-flash/i.test(effectiveModelId) && resolution && !['480p', '720p'].includes(resolution)) {
       resolution = '720p';
     }
-    const duration = req.seconds || (params.duration ? Number(params.duration) : undefined);
+    const duration = req.seconds || (params.duration ? Number(params.duration) : magi ? 5 : undefined);
     const generateAudio =
       req.generateAudio !== undefined ? req.generateAudio : params.generate_audio;
 
@@ -117,8 +139,13 @@ export const arkDriver: MediaProviderDriver = {
         });
       }
       for (const vid of refVideos) {
+        if (magi) {
+          const url = await uploadSandAsset(provider, vid, http, uploadSignal);
+          content.push({ type: 'video_url', video_url: { url }, role: 'reference_video' });
+          continue;
+        }
         await http.onStage('正在上传参考视频至临时存储');
-        const uploadedUrl = http.uploadTempMediaUrl ? await http.uploadTempMediaUrl(vid, signal) : null;
+        const uploadedUrl = http.uploadTempMediaUrl ? await http.uploadTempMediaUrl(vid, uploadSignal) : null;
         if (!uploadedUrl) {
           throw new Error(
             '火山方舟 Seedance 参考视频要求可访问的 HTTPS 直链（不支持本地 Base64）。请前往「设置 → 素材与存储」开启临时媒体存储（推荐火山引擎 TOS 私有桶，自动生成 15 分钟签名直链），或直接切换为免外部存储的 MiniMax H3 / 通义万相 3.0。',
@@ -131,7 +158,12 @@ export const arkDriver: MediaProviderDriver = {
         });
       }
       for (const aud of refAudios) {
-        const uploadedUrl = http.uploadTempMediaUrl ? await http.uploadTempMediaUrl(aud, signal) : null;
+        if (magi) {
+          const url = await uploadSandAsset(provider, aud, http, uploadSignal);
+          content.push({ type: 'audio_url', audio_url: { url }, role: 'reference_audio' });
+          continue;
+        }
+        const uploadedUrl = http.uploadTempMediaUrl ? await http.uploadTempMediaUrl(aud, uploadSignal) : null;
         if (uploadedUrl) {
           content.push({
             type: 'audio_url',
@@ -139,7 +171,7 @@ export const arkDriver: MediaProviderDriver = {
             role: 'reference_audio',
           });
         } else {
-          const prepared = await http.prepareInlineMedia(aud, 8 * 1024 * 1024, signal);
+          const prepared = await http.prepareInlineMedia(aud, 8 * 1024 * 1024, uploadSignal);
           const arkAudioUri = prepared.dataUri.replace(/^data:audio\/mpeg;base64,/i, 'data:audio/mp3;base64,');
           content.push({
             type: 'audio_url',
@@ -165,11 +197,12 @@ export const arkDriver: MediaProviderDriver = {
       }
     }
 
+    uploadSignal.throwIfAborted();
     const data: any = await http.json(
       provider,
       'contents/generations/tasks',
       {
-        ...pickParams(params, ['seed', 'watermark', 'camera_fixed']),
+        ...pickParams(params, magi ? ['seed', 'watermark'] : ['seed', 'watermark', 'camera_fixed']),
         model: effectiveModelId,
         content,
         ...(resolution ? { resolution } : {}),
@@ -181,7 +214,7 @@ export const arkDriver: MediaProviderDriver = {
     );
     const remoteId = data?.id;
     if (typeof remoteId !== 'string' || !remoteId) {
-      throw new Error('火山方舟未返回云任务 ID，请核对推理接入点/模型 ID 与控制台记录');
+      throw new Error('服务未返回视频任务 ID，请先核对服务商记录再重试');
     }
     return { remoteId, initialStatus: 'queued' };
   },
@@ -193,7 +226,7 @@ export const arkDriver: MediaProviderDriver = {
     const data: any = await res.json();
     const raw = String(data.status || '').toLowerCase();
     const status = ARK_STATUS_MAP[raw];
-    if (!status) throw new Error('火山方舟返回了无法识别的云任务状态，请核对服务商记录');
+    if (!status) throw new Error('服务商返回了无法识别的云任务状态，请核对服务商记录');
     const progress = Number(data.progress);
     const fraction = Number.isFinite(progress) ? Math.min(0.95, Math.max(0, progress / 100)) : undefined;
     if (status === 'succeeded') {

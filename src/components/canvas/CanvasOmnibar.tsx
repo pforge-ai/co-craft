@@ -8,21 +8,15 @@ import {
   Film,
   Image as ImageIcon,
   LayoutGrid,
-  Slash,
   Sparkles,
   X,
 } from 'lucide-react';
 import type { ChatContextRef } from '../../core/types';
 
-export type OmnibarSlashAction =
-  | 'breakdown'
-  | 'gen-image'
-  | 'gen-video'
-  | 'gen-speech'
-  | 'new-text'
-  | 'tidy';
+export type OmnibarSlashAction = 'breakdown' | 'gen-image' | 'gen-video' | 'gen-speech' | 'new-text' | 'tidy';
 
 interface CanvasOmnibarProps {
+  placeholder?: string;
   aiBusy: boolean;
   value: string;
   onChange: (val: string) => void;
@@ -43,15 +37,52 @@ const SLASH_COMMANDS: {
   hint: string;
   icon: typeof Sparkles;
 }[] = [
-  { id: 'breakdown', cmd: '/拆解分镜', label: '拆解分镜', hint: '按行或交由 Agent 拆解成片分镜序列', icon: FileText },
-  { id: 'gen-image', cmd: '/生成图像', label: 'AI 生图工坊卡', hint: '在画布原地创建生图/融合/改图节点', icon: ImageIcon },
-  { id: 'gen-video', cmd: '/生成视频', label: 'AI 视频工坊卡', hint: '在画布原地创建图生视频/首尾帧节点', icon: Clapperboard },
-  { id: 'gen-speech', cmd: '/生成配音', label: 'AI 配音工坊卡', hint: '在画布原地创建语音合成节点', icon: AudioLines },
-  { id: 'new-text', cmd: '/新建文本', label: '脚本文本卡', hint: '在画布放置可编辑剧本或设定文本节点', icon: FileText },
-  { id: 'tidy', cmd: '/整理画布', label: '按分区整理排版', hint: '将画布卡片按语义分区整齐排列', icon: LayoutGrid },
+  {
+    id: 'breakdown',
+    cmd: '/拆解分镜',
+    label: '拆解分镜',
+    hint: '按行或交由 Agent 拆解成片分镜序列',
+    icon: FileText,
+  },
+  {
+    id: 'gen-image',
+    cmd: '/生成图像',
+    label: 'AI 生图工坊卡',
+    hint: '在画布原地创建生图/融合/改图节点',
+    icon: ImageIcon,
+  },
+  {
+    id: 'gen-video',
+    cmd: '/生成视频',
+    label: 'AI 视频工坊卡',
+    hint: '在画布原地创建图生视频/首尾帧节点',
+    icon: Clapperboard,
+  },
+  {
+    id: 'gen-speech',
+    cmd: '/生成配音',
+    label: 'AI 配音工坊卡',
+    hint: '在画布原地创建语音合成节点',
+    icon: AudioLines,
+  },
+  {
+    id: 'new-text',
+    cmd: '/新建文本',
+    label: '脚本文本卡',
+    hint: '在画布放置可编辑剧本或设定文本节点',
+    icon: FileText,
+  },
+  {
+    id: 'tidy',
+    cmd: '/整理画布',
+    label: '按分区整理排版',
+    hint: '将画布卡片按语义分区整齐排列',
+    icon: LayoutGrid,
+  },
 ];
 
 export const CanvasOmnibar = React.memo(function CanvasOmnibar({
+  placeholder,
   aiBusy,
   value,
   onChange,
@@ -64,7 +95,9 @@ export const CanvasOmnibar = React.memo(function CanvasOmnibar({
   onRemoveCanvasRef,
   onAttachSelectedToChat,
 }: CanvasOmnibarProps) {
-  const [slashOpen, setSlashOpen] = useState(false);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [highlight, setHighlight] = useState(-1);
+  const listId = React.useId();
 
   // Auto-resize textarea up to ~5 lines (116px)
   useEffect(() => {
@@ -77,10 +110,22 @@ export const CanvasOmnibar = React.memo(function CanvasOmnibar({
 
   const trimmedStart = value.trimStart();
   const slashQuery = trimmedStart.startsWith('/') ? trimmedStart.slice(1).toLowerCase() : '';
-  const showSlashPopover = slashOpen || (trimmedStart.startsWith('/') && !trimmedStart.includes('\n') && trimmedStart.length <= 16);
+  const showSlashPopover =
+    !slashDismissed &&
+    trimmedStart.startsWith('/') &&
+    !trimmedStart.includes('\n') &&
+    trimmedStart.length <= 16;
   const filteredCommands = SLASH_COMMANDS.filter(
-    (c) => !slashQuery || c.cmd.toLowerCase().includes(slashQuery) || c.label.toLowerCase().includes(slashQuery),
+    (c) =>
+      !slashQuery || c.cmd.toLowerCase().includes(slashQuery) || c.label.toLowerCase().includes(slashQuery),
   );
+
+  const menuOpen = showSlashPopover && filteredCommands.length > 0;
+  const index = highlight >= 0 && highlight < filteredCommands.length ? highlight : slashQuery ? 0 : -1;
+  const selected = menuOpen ? filteredCommands[index] : undefined;
+  useEffect(() => {
+    if (selected) document.getElementById(listId + selected.id)?.scrollIntoView({ block: 'nearest' });
+  }, [listId, selected]);
 
   const uniqueSingle = singleRefs.filter((sr) => !chatRefs.some((cr) => cr.key === sr.key));
   const shownChat = chatRefs.slice(0, 3);
@@ -89,23 +134,35 @@ export const CanvasOmnibar = React.memo(function CanvasOmnibar({
   const overflow = totalCount - (shownChat.length + shownSingle.length);
 
   const triggerSlash = (cmdId: OmnibarSlashAction) => {
-    setSlashOpen(false);
+    setSlashDismissed(false);
+    setHighlight(-1);
     if (trimmedStart.startsWith('/')) onChange('');
     onSlashAction(cmdId);
   };
 
+  const submit = () => {
+    if (selected) triggerSlash(selected.id);
+    else if (trimmedStart.trim() !== '/' && value.trim()) void onSubmit();
+  };
+
   return (
     <div className="cc-omnibar-shell">
-      {showSlashPopover && filteredCommands.length > 0 && (
-        <div className="cc-popover cc-slash-popover" role="menu" aria-label="快捷创作指令">
+      {menuOpen && (
+        <div className="cc-popover cc-slash-popover" role="listbox" id={listId} aria-label="快捷创作指令">
           <div className="cc-menu-group">快捷创作动作</div>
-          {filteredCommands.map((item) => {
+          {filteredCommands.map((item, i) => {
             const Icon = item.icon;
             return (
               <button
                 key={item.id}
                 type="button"
                 className="cc-slash-item"
+                role="option"
+                id={listId + item.id}
+                aria-selected={item === selected}
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseMove={() => setHighlight(i)}
                 onClick={() => triggerSlash(item.id)}
               >
                 <Icon size={13} />
@@ -124,8 +181,7 @@ export const CanvasOmnibar = React.memo(function CanvasOmnibar({
         className={`cc-ai-omnibar unified ${aiBusy ? 'ai-active' : ''}`}
         onSubmit={(e) => {
           e.preventDefault();
-          setSlashOpen(false);
-          void onSubmit();
+          submit();
         }}
       >
         {totalCount > 0 && (
@@ -150,11 +206,7 @@ export const CanvasOmnibar = React.memo(function CanvasOmnibar({
                 <span key={sr.key} className="cc-omni-ctx">
                   <Film size={10} />
                   <span>{sr.label}</span>
-                  <button
-                    type="button"
-                    aria-label="移除画布上下文"
-                    onClick={() => onRemoveCanvasRef(sr.key)}
-                  >
+                  <button type="button" aria-label="移除画布上下文" onClick={() => onRemoveCanvasRef(sr.key)}>
                     <X size={10} />
                   </button>
                 </span>
@@ -169,41 +221,39 @@ export const CanvasOmnibar = React.memo(function CanvasOmnibar({
             ref={inputRef}
             rows={1}
             aria-label="悬浮 Agent 指令输入"
-            placeholder="告诉 Agent 想创作或修改什么，或输入 / 快捷创建节点、粘贴多行剧本拆镜…"
+            aria-controls={menuOpen ? listId : undefined}
+            aria-activedescendant={selected ? listId + selected.id : undefined}
+            aria-autocomplete="list"
+            title="输入 / 选择快捷指令，方向键选择，回车确认"
+            placeholder={placeholder || '告诉 Agent 你想怎么改…'}
             value={value}
             onChange={(e) => {
               onChange(e.target.value);
-              if (!e.target.value.startsWith('/')) setSlashOpen(false);
+              setHighlight(-1);
+              setSlashDismissed(false);
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Escape' && showSlashPopover) {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (menuOpen && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
                 e.preventDefault();
-                setSlashOpen(false);
+                e.stopPropagation();
+                const count = filteredCommands.length;
+                setHighlight(e.key === 'ArrowDown' ? (index + 1) % count : index < 1 ? count - 1 : index - 1);
+                return;
+              }
+              if (e.key === 'Escape' && showSlashPopover) {
+                e.stopPropagation();
+                e.preventDefault();
+                setSlashDismissed(true);
                 return;
               }
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                if (trimmedStart.startsWith('/') && filteredCommands.length > 0) {
-                  triggerSlash(filteredCommands[0].id);
-                  return;
-                }
-                if (value.trim()) {
-                  setSlashOpen(false);
-                  void onSubmit();
-                }
+                submit();
               }
             }}
           />
           <div className="cc-omni-actions">
-            <button
-              type="button"
-              className={`cc-omni-tool ${showSlashPopover ? 'active' : ''}`}
-              title="快捷创作指令 (/ 拆镜 · 生图 · 生视频 · 配音)"
-              aria-label="打开快捷创作指令"
-              onClick={() => setSlashOpen((v) => !v)}
-            >
-              <Slash size={12} />
-            </button>
             {onAttachSelectedToChat && singleRefs.length > 0 && (
               <button
                 type="button"
@@ -218,7 +268,7 @@ export const CanvasOmnibar = React.memo(function CanvasOmnibar({
             <button
               type="submit"
               className="cc-omni-send"
-              disabled={!value.trim()}
+              disabled={!value.trim() || (!selected && trimmedStart.trim() === '/')}
               aria-label="发送指令"
             >
               <ArrowUp size={13} />

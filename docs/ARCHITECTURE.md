@@ -1,6 +1,6 @@
 # CoCraft 技术架构（v0.6）
 
-更新日期：2026 年 11 月 26 日。状态：v0.6.0 架构现状（覆盖 Wave A–D 稳定化与解债、统一空间摄影棚与 3D 导演棚、一核两口工具服务层、双向 MCP、Electron Metal GPU 离屏渲染引擎、多云直连驱动与自由多轨贝塞尔关键帧）。
+更新日期为 2026 年 12 月 12 日。状态：v0.6.0 架构现状（覆盖 Wave A–D 稳定化与解债、统一空间摄影棚与 3D 导演棚、一核两口工具服务层、双向 MCP、Electron Metal GPU 离屏渲染引擎、多云直连驱动与自由多轨贝塞尔关键帧）。
 
 ---
 
@@ -90,6 +90,18 @@ flowchart TB
 - **Electron Metal GPU 离屏引擎（[electron/offscreen-capture.ts](../electron/offscreen-capture.ts)）**：复用隐藏沙箱 `BrowserWindow` + Apple Silicon Metal 硬件加速，零外部 Chrome 唤起、零 Dock 跳图标，接管全部静帧抽帧、组件封面、编译验画、多通道参考拍帧、首尾双拍与 3D 预演 MP4 录片（单帧 ~0.35s）。
 - **正式交付渲染（[electron/render-worker.ts](../electron/render-worker.ts)）**：独立进程运行 `@remotion/renderer`（macOS 启用 `gl: 'angle'`），绑定不可变快照与引用计数媒体服务，优先使用 `chrome-headless-shell`，支持取消与原子替换落盘。
 - **插件式多提供商驱动（`electron/providers/`）**：`dashscope.ts`、`ark.ts`、`minimax.ts`、`openai.ts` 与通用作业持久化、崩溃续传、SSRF 防护解耦；前端由 `modelInputCapabilities()` 与 `QUICKSTART_PROFILES`（[src/core/quickstart.ts](../src/core/quickstart.ts)）统一驱动表单与 1 分钟一键配置。
+
+#### 资源占用与导出调度
+
+- [画布连线](../src/styles/canvas-core.css)使用一次性虚线位移，静止后通过颜色和线宽标记选中状态。鼠标光晕在独立元素上移动，卡片几何信息批量读取后再写入样式。悬停 180 毫秒后才预览视频，最多播放 6 秒。隐藏窗口、最小化或失焦通过主进程事件终止悬停预览，同时保留页面可见性监听。串播与剪辑台的主动播放不受这条限制。
+- [后台作业](../electron/jobs.ts)在应用实例内按顺序启动正式 MP4 导出。提交时保留工程版本和范围，等前一个进程退出、媒体引用释放后才启动下一份。取消排队直接移除该任务，取消运行中的任务则等待进程退出并清理临时文件。等待时出现同名文件会拒绝覆盖并继续下一项。运行中的渲染进程会尝试降低自身调度优先级。静帧与 3D 预演仍使用原有离屏队列。
+- 作业状态写入本地记录。应用退出时，未完成的成片在下次启动标记中断，需要重新提交。多个独立测试进程之间不共享队列，性能测量与导出验收应分开运行。
+
+#### 时间单位与串播
+
+- 工程中 `start`、`duration`、关键帧和标记是整数时间线帧，选段包含入点且不含出点。音视频与候选的 `sourceIn` 按成片帧率表示源时间，可有小数。分割取 `sourceIn + offset × playbackRate`，保留小数至播放器采样。图片、定格、非媒体对象分别按其自身规则处理。
+- `updateSequence` 修改帧率时，在同一笔版本编辑内分别换算片段首尾边界，由两端之差计算时长。可复用组合素材跨帧率实例化也使用这一规则。锁定片段、换算后不足一帧的片段、折叠的有效选段都要先处理。换算后关键帧可能落在同一帧，保留现有轨道归并规则。旧版应用可能不接受小数源入点，请用当前版本继续编辑。
+- 串播使用独立预览窗口与专属 `MessageChannel`，绑定同一套 `Film`、字体和成片版本。仅移除串播副本上的入出点，暂停后加载待更新的版本。时间进度来自播放器，跳转精剪时携带当前帧。快捷输入中的未提交文字按工程暂存在应用内存，文本卡另走工程写入队列。
 
 ### 4. Agent 沙箱、双向 MCP 与安全纵深
 - **独立 Pi 进程与强边界（[electron/agents.ts](../electron/agents.ts) & [electron/agent-worker.ts](../electron/agent-worker.ts)）**：任务运行拥有独立工作副本与 `runId` 令牌；停止瞬间撤销提交资格并向子进程发送 `SIGTERM → 2s SIGKILL`；文件读写经递归软链 `guard()` 限制在授权根内；可选脚本执行通过 macOS `sandbox-exec` `(deny default)` 隔离用户隐私目录与本机回环。

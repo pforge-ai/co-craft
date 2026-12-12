@@ -1,6 +1,30 @@
-# CoCraft 0.2 模型服务
+# CoCraft 模型服务
 
-2026 年 11 月 18 日核对。应用分别保存提供商连接、模型和用途默认值。可以给剪辑 Agent 配置一个文本模型，再用其他模型完成画面分析、转录、配音、图片或视频生成。
+应用分别保存提供商连接、模型和用途默认值。可以给剪辑 Agent 配置一个文本模型，再用其他模型完成画面分析、转录、配音、图片或视频生成。
+
+## Magi 2 和 HappyWan 视频生成
+
+2026 年 12 月 12 日新增。在「设置 → 快速配置」选择服务。两项只配置视频生成，已有默认视频模型时默认保留。保存后在画布的「生视频」卡片或生成对话框选择模型。若没有配置文本模型，视频服务本身不能承担 Agent 对话。
+
+| 选项 | 需要填写 | CoCraft 提供的选项 | 验证范围 |
+| --- | --- | --- | --- |
+| [Sand AI · Magi](https://platform.sandai.cn/docs/ark-generations/) | Sand AI 中国站组织 API Key | `magi-2`，1080p，4–30 秒 | 可用[账户接口](https://platform.sandai.cn/docs/get-balance/)检查组织鉴权。生成权限和额度仍需实际调用确认 |
+| [阿里百炼 · HappyWan](https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference) | 业务空间 ID、地域、该空间的 API Key | `happywan`、`happywan-prime`、`happywan-prime-us`（仅弗吉尼亚），480P / 720P / 1080P，2–45 秒 | 保存时仅校验本地配置。按实际开通的地域与型号选择，首次生成会请求云端并可能计费 |
+
+1. 在卡片里写提示词。可直接文生视频，或加入一张首帧、一对首尾帧。多图、视频、音频可以组合参考，不能和首尾帧模式混用。可选伴音，画布还提供智能时长。当前没有单独的 HappyWan 编辑、延长模式。
+2. Magi 2 最多选 10 张图、5 段视频、5 段音频。视频和音频会上传到 [Sand AI 组织素材库](https://platform.sandai.cn/docs/upload-asset/)，无需另配对象存储。CoCraft 不会在任务结束后自动删除组织素材。
+3. HappyWan 最多选 50 张图、10 段视频、10 段音频。任务走业务空间专属地址。北京、新加坡的音视频参考使用[百炼临时上传](https://help.aliyun.com/zh/model-studio/get-temporary-file-url)。其他可选地域的音频内嵌，视频需要先在「素材与存储」配置临时对象存储。
+4. 本版对两种服务的参考视频限 MP4 / MOV、每段不超过 200 MB，音频限 MP3 / WAV、每段不超过 15 MB。每段至少 2 秒，视频和音频分开累加，Magi 2 每类最多 30 秒，HappyWan 每类最多 45 秒。文件大小、服务端请求体限制与账号权限可能进一步限制实际数量。
+
+### 生成前核对和回片
+
+- 选中单条导演棚预演后，能匹配的模型按参考秒数取整。普通参考片可以主动匹配。提交前检查离线、时长、体积、格式和已知的 HappyWan 帧率、画幅限制。缺临时存储的地域会明确提示。切换模型时保留参考，清除不兼容的输出参数。
+- 估价使用 2026 年 12 月 12 日保存的公开实时价，按本次实际份数计算。智能时长显示模型允许的上下限。自定义网关、未知型号或不明单价显示「费用待定」。不计折扣、套餐、存储或网络费用，结算以服务商账单为准。
+- [Magi 2 定价](https://platform.sandai.cn/docs/model-pricing/)按输出秒数估算，有参考视频时标为「输出预估」。[HappyWan 标准版](https://help.aliyun.com/zh/model-studio/happywan)、[优速版](https://help.aliyun.com/zh/model-studio/happywan-prime)和 [Prime US](https://help.aliyun.com/zh/model-studio/happywan-prime-us)按地域、分辨率分别核算输入视频和输出视频的秒数。价格表在 [videoDelivery.ts](../src/core/videoDelivery.ts)。
+- 完成后在作业及对比窗口显示型号和用时。优先用 [HappyWan 任务回执](https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference)里的输入、输出时长和分辨率。缺少回执时标「本地测量」。用时从创建到入库，含排队与恢复等待。用量和预估均不能当作扣款证明。
+- 在上传期间停止会阻止后续创建请求。已经上传的素材可能仍在服务商处。创建请求一旦发出，停止本地等待无法保证云端停止或免单。若收到任务编号会保留给恢复流程，避免重复提交。
+
+**验证记录**。本地打包版已验证配置重启保留、参考视频连接和模型切换。`npm run smoke:models` 用本地 HTTP 测试服务验证提交、轮询、下载和导入，含 Magi 2 长整数素材 ID、HappyWan Prime 纯文本、首尾帧和混合参考。未提交付费生成，尚未验收各地域在线鉴权、上传策略和云端成片效果。提交后若未收到任务 ID，先核对服务商任务记录再重试。
 
 ## 配置与使用
 

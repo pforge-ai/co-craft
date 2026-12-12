@@ -1,0 +1,399 @@
+/* The same composer moves from the empty canvas into the dock as work begins. */
+.cc-empty-hero.creator-start {
+  --creator-copy: color-mix(in srgb, var(--text) 72%, var(--muted));
+  width: min(636px, calc(100% - 134px));
+  top: 46%;
+  padding: 0;
+}
+.creator-start h2 {
+  font-size: 26px;
+  font-weight: 560;
+  letter-spacing: -0.6px;
+  margin-bottom: 24px;
+}
+.creator-start .cc-ai-omnibar.unified {
+  padding: 14px 16px;
+  border-radius: 18px;
+}
+.creator-start .cc-omni-row {
+  align-items: center;
+}
+.creator-start .cc-omni-row textarea {
+  font-size: 14px;
+  line-height: 21px;
+  min-height: 28px;
+}
+.creator-start .cc-omni-row textarea::placeholder {
+  color: var(--creator-copy);
+}
+.creator-start .cc-slash-popover {
+  top: calc(100% + 6px);
+  bottom: auto;
+  max-height: 220px;
+  overflow: auto;
+}
+.creator-actions,
+.creator-extras,
+.creator-recent {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  align-items: center;
+}
+.creator-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 18px 0 12px;
+}
+.creator-start :is(.creator-actions, .creator-extras, .creator-recent) :is(button, span) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 10px;
+  min-height: 30px;
+  color: var(--creator-copy);
+  font-size: 12px;
+  padding: 0 9px;
+}
+.creator-start .creator-actions button {
+  min-height: 46px;
+  font-size: 13px;
+  font-weight: 540;
+  color: var(--text);
+  border: 1px solid var(--line);
+  background: var(--raised);
+}
+.creator-start :is(.creator-actions, .creator-extras, .creator-recent) button:hover {
+  background: color-mix(in srgb, var(--text) 9%, var(--raised));
+  color: var(--text);
+}
+.creator-actions svg {
+  width: 17px;
+  height: 17px;
+}
+.creator-extras svg,
+.creator-recent svg {
+  width: 14px;
+  height: 14px;
+}
+.creator-recent {
+  margin: 28px auto 0;
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+}
+.creator-recent span {
+  flex: none;
+}
+.creator-start .creator-recent button {
+  display: block;
+  max-width: 155px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.create-canvas-viewport:has(.creator-start) .cc-bottom-right-controls {
+  opacity: 0.6;
+}
+.create-canvas-viewport:has(.creator-start) .cc-bottom-right-controls:hover {
+  opacity: 1;
+}
+.create-canvas-viewport {
+  container-type: inline-size;
+}
+@container (max-width:640px) {
+  .creator-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .creator-extras {
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .creator-start h2 {
+    font-size: 21px;
+  }
+  .creator-start .creator-recent button:nth-of-type(n + 2) {
+    display: none;
+  }
+}
+.creator-video-plan,
+.creator-context {
+  display: grid;
+  gap: 5px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: color-mix(in srgb, var(--text) 72%, var(--muted));
+}
+.creator-video-plan select {
+  width: 100%;
+  height: 25px;
+  padding: 0 6px;
+  font: inherit;
+  color: var(--text);
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.creator-video-plan details,
+.creator-context {
+  overflow-wrap: anywhere;
+}
+.creator-video-plan summary,
+.creator-context summary {
+  cursor: pointer;
+}
+.creator-context p {
+  margin: 5px 0;
+}
+.cc-gen-card .creator-video-plan:not(:focus-within) select {
+  font-size: 11px;
+}
+.cc-node.generator:not(.selected):not(:hover):not(:focus-within) .creator-video-plan select {
+  display: none;
+}
+.cc-gen-card .cc-gen-params {
+  gap: 4px;
+}
+.cc-gen-card .cc-gen-params > select {
+  max-width: 82px;
+  flex: 1;
+  min-width: 56px;
+  padding: 0 3px;
+}
+.cc-gen-card .cc-gen-params > select:only-child {
+  max-width: none;
+}
+.compare-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.compare-pair section {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 10px;
+}
+.compare-pair select {
+  min-width: 0;
+  width: 100%;
+}
+.compare-frame {
+  position: relative;
+  aspect-ratio: 16/9;
+  background: #08090a;
+  overflow: hidden;
+  border-radius: 10px;
+}
+.compare-frame > :is(video, img) {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.compare-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.compare-controls input {
+  flex: 1;
+}
+.cc-takes {
+  max-width: 150px;
+  overflow-x: auto;
+}
+.cc-takes button {
+  flex-shrink: 0;
+}
+.sds-shot-id-row {
+  display: grid;
+  grid-template-columns: auto minmax(86px, 1fr) auto;
+}
+.sds-shot-id-row .sds-shot-name-input {
+  width: 100%;
+}
+.sds-shot-id-row .sds-dur-inline {
+  width: 66px;
+  max-width: 66px;
+}
+.sds-rail-top,
+.sds-rail-actions,
+.creator-motion {
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.sds-rail-actions {
+  flex-shrink: 1;
+}
+.creator-motion {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+.creator-motion select {
+  width: 130px;
+  min-height: 25px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--text);
+  font-size: 12px;
+}
+.sds-body .sds-vp-toolbar {
+  max-width: calc(100% - 28px);
+  flex-wrap: wrap;
+}
+.sds-topbar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.trial-review {
+  font-size: 12px;
+  line-height: 1.65;
+  padding: 7px 9px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  margin: 5px 0;
+  overflow-wrap: anywhere;
+}
+.trial-review > div {
+  max-height: 148px;
+  overflow-y: auto;
+}
+.trial-review summary {
+  cursor: pointer;
+}
+.agent-boundary,
+.trial-actions {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 5px 0;
+}
+.agent-boundary {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--text) 73%, var(--muted));
+}
+.agent-boundary span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-boundary button,
+.trial-actions button {
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--text);
+  border: 1px solid var(--line);
+}
+.agent-boundary button[aria-pressed='true'],
+.agent-boundary button:hover,
+.trial-actions button:hover {
+  background: var(--raised);
+}
+.creator-video-plan .video-estimate {
+  display: inline-block;
+  color: var(--text);
+  margin-left: 5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.cc-gen-card .video-breakdown {
+  max-height: min(148px, 20vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.creator-video-plan .video-breakdown {
+  display: grid;
+  gap: 4px;
+  margin-top: 5px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--well);
+}
+.creator-video-plan .video-breakdown a {
+  color: var(--text);
+  text-decoration: underline;
+}
+.creator-video-plan .match-motion {
+  justify-self: start;
+  font: inherit;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.creator-video-plan .video-problem {
+  color: var(--warning, #de954b);
+}
+.compare-pair:has(> section:only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.compare-pair > section:only-child .compare-frame {
+  max-height: 45vh;
+  justify-self: center;
+  width: 100%;
+}
+.compare-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.compare-source .text-button {
+  flex: none;
+}
+.compare-place {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.compare-place select {
+  flex: 1;
+  min-width: 100px;
+}
+.compare-place small {
+  width: 100%;
+  color: var(--muted);
+}
+.video-receipt {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.video-receipt span {
+  color: var(--accent);
+}
+.compare-controls select {
+  max-width: 108px;
+}
+
+.canvas-inspector select[aria-label="成片帧率"] {
+  width: 94px;
+  min-width: 86px;
+  padding: 4px 7px;
+  font: 12px var(--mono);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--well);
+}
+.canvas-inspector .fps-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.job-export-time {
+  margin: 4px 0;
+  font: 11px var(--mono);
+  color: var(--dim);
+}

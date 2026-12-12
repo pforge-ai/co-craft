@@ -20,6 +20,7 @@ import {
   Lightbulb,
   Move,
   PanelLeft,
+  PanelRight,
   Pause,
   Play,
   Plus,
@@ -133,6 +134,7 @@ export interface SpatialDirectorStudioProps {
     addToTimeline?: boolean;
     propsOverride?: Record<string, unknown>;
   }) => Promise<unknown>;
+  onMakeVideo: (assetId: string) => void;
   onShootDirectorShots?: (opts: {
     clipId?: string;
     vaultItemId?: string;
@@ -145,7 +147,7 @@ export interface SpatialDirectorStudioProps {
     addToTimeline?: boolean;
     sceneSignature: string;
     propsOverride?: Record<string, unknown>;
-  }) => Promise<unknown>;
+  }) => Promise<string | undefined>;
   onBakeVideo: (opts: {
     clipId?: string;
     vaultItemId?: string;
@@ -227,6 +229,13 @@ function normalizeDistanceVal(raw: unknown): number {
   return Number(Math.max(0.2, Math.min(3.0, scaled)).toFixed(2));
 }
 
+function withoutCameraKeyframes(kf?: ClipKeyframes) {
+  if (!kf) return undefined;
+  const others = { ...kf };
+  for (const track of CAMERA_KF_TRACKS) delete others[track];
+  return Object.keys(others).length ? others : undefined;
+}
+
 function hasAnyCameraKeyframe(kf?: ClipKeyframes): boolean {
   if (!kf) return false;
   return CAMERA_KF_TRACKS.some((tr) => Array.isArray(kf[tr]) && kf[tr]!.length > 0);
@@ -245,6 +254,7 @@ export function SpatialDirectorStudio({
   onCapturePair,
   onCaptureMultiCam,
   onShootDirectorShots,
+  onMakeVideo,
   onBakeVideo,
   onAskAgent,
   onOpenCodeEditor,
@@ -261,6 +271,16 @@ export function SpatialDirectorStudio({
   const [playing, setPlaying] = useState(false);
   const [rightTab, setRightTab] = useState<RightSidebarTab>('shot');
   const [showShotList, setShowShotList] = useState(true);
+  const [showInspector, setShowInspector] = useState(() => window.innerWidth >= 1190);
+  const [trial, setTrial] = useState<SpatialCameraPreset | null>(null);
+  const [recording,setRecording]=useState(false);
+  const [lastRecording,setLastRecording]=useState<{shot:string;assetId:string}|null>(null);
+  useEffect(()=>{
+    const compact=window.matchMedia('(max-width:1189px)');
+    const resized=()=>{if(compact.matches){setShowRadar(false);setShowInspector(false)}};
+    compact.addEventListener('change',resized);
+    return ()=>compact.removeEventListener('change',resized);
+  },[]);
   const [rightWidth, setRightWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('cc-sds-right-width'));
     return Number.isFinite(saved) && saved >= 280 && saved <= 720 ? Math.round(saved) : 344;
@@ -426,17 +446,6 @@ export function SpatialDirectorStudio({
 
   const currentSceneType = String(currentProps.sceneType || (isCodeTarget ? 'code' : 'previs-blocking'));
 
-  // Default Radar ON automatically when entering a Previs Blocking stage
-  const initializedRadarRef = useRef(false);
-  useEffect(() => {
-    if (!initializedRadarRef.current) {
-      initializedRadarRef.current = true;
-      if (isSpatialStageTarget && currentSceneType === 'previs-blocking') {
-        setShowRadar(true);
-      }
-    }
-  }, [isSpatialStageTarget, currentSceneType]);
-
   const badgeLabel = isCodeTarget
     ? 'TSX 3D 片场'
     : isSplat
@@ -506,6 +515,7 @@ export function SpatialDirectorStudio({
   );
   const clampedFrame = isMotionShot ? Math.max(0, Math.min(durationFrames - 1, frame)) : 0;
 
+  useEffect(()=>setTrial(null), [activeShot.id,activeShot.mode]);
   const shotHasManualKf = isMotionShot && hasAnyCameraKeyframe(activeShot.keyframes);
 
   // Resolve current camera values strictly from the active Shot (honoring activeShot.keyframes ONLY in motion mode!)
@@ -539,7 +549,7 @@ export function SpatialDirectorStudio({
     // CRITICAL: Still shots AND motion shots with manual keyframes ALWAYS force cameraPreset='static'
     // so preset auto-drift NEVER stacks on top of manual framing or keyframes!
     const effectivePreset: SpatialCameraPreset =
-      !isMotionShot || shotHasManualKf ? 'static' : activeShot.camera.cameraPreset || 'dolly-in';
+      !isMotionShot ? 'static' : trial || (shotHasManualKf ? 'static' : activeShot.camera.cameraPreset || 'dolly-in');
     const clipProps: Record<string, unknown> = {
       ...currentProps,
       cameraPreset: effectivePreset,
@@ -570,12 +580,14 @@ export function SpatialDirectorStudio({
       assetId: isCodeTarget ? undefined : clipObj?.assetId || assetObj?.id || vaultObj?.assetId,
       componentId: isCodeTarget ? (compObj?.id || clipObj?.componentId) : undefined,
       locked: false,
-      keyframes: isMotionShot && activeShot.keyframes ? clone(activeShot.keyframes) : undefined,
+      keyframes: trial ? withoutCameraKeyframes(activeShot.keyframes)
+        : isMotionShot && activeShot.keyframes ? clone(activeShot.keyframes) : undefined,
       props: clipProps,
     };
     base.sequences = [
       {
         ...targetSeq,
+        inFrame:null, outFrame:null,
         id: STUDIO_SEQ_ID,
         name: title,
         clips: [syntheticClip],
@@ -596,6 +608,7 @@ export function SpatialDirectorStudio({
     activeRenderPass,
     isMotionShot,
     shotHasManualKf,
+    trial,
     durationFrames,
     selectedObjectId,
     showCameraPath,
@@ -772,6 +785,18 @@ export function SpatialDirectorStudio({
     [durationFrames, postToStage],
   );
 
+  useEffect(()=>{
+    if (!trial || !iframeReady) return;
+    seekTo(0);
+    const frame = requestAnimationFrame(()=>postToStage('play'));
+    return ()=>cancelAnimationFrame(frame);
+  },[trial, iframeReady, seekTo, postToStage]);
+  const stopTrial=()=>{
+    postToStage('pause');
+    setPlaying(false);
+    setTrial(null);
+    seekTo(0);
+  };
   const togglePlay = useCallback(() => {
     if (!isMotionShot) return;
     if (playing) {
@@ -1527,7 +1552,9 @@ export function SpatialDirectorStudio({
   };
 
   const triggerShoot = (shotIds: string[], addToTimeline: boolean) => {
+    if (recording || trial) return;
     if (onShootDirectorShots) {
+      setRecording(true);
       void onShootDirectorShots({
         ...capturePayload,
         allShots: stageShots,
@@ -1537,7 +1564,9 @@ export function SpatialDirectorStudio({
         addToTimeline,
         sceneSignature: currentSceneSig,
         ...(target.kind === 'asset' ? { propsOverride: assetPropsLocal } : {}),
-      });
+      }).then(assetId=>{
+        if (assetId) setLastRecording({shot:activeShot.id,assetId});
+      }).finally(()=>setRecording(false));
       return;
     }
     // Graceful fallback if parent omitted onShootDirectorShots
@@ -1668,10 +1697,19 @@ export function SpatialDirectorStudio({
             className={`sds-icon-toggle ${showShotList ? 'active' : ''}`}
             title={showShotList ? '收起本场镜头单' : '展开本场镜头单'}
             aria-label="切换镜头单侧栏"
-            onClick={() => setShowShotList((v) => !v)}
+            onClick={() => {
+              if (!showShotList && window.innerWidth<1190) setShowInspector(false);
+              setShowShotList(!showShotList);
+            }}
           >
             <PanelLeft size={13} />
           </button>
+          <button type="button" className={'sds-icon-toggle '+(showInspector?'active':'')}
+            aria-label="切换镜头属性栏" title={showInspector?'收起属性栏':'展开镜头调度、布景与 Agent'}
+            onClick={()=>{
+              if (!showInspector && window.innerWidth<1190) setShowShotList(false);
+              setShowInspector(!showInspector);
+            }}><PanelRight size={13}/></button>
           <span className="sds-sep" />
           <Box size={14} className="sds-accent-ico" />
           <b className="sds-title">{title}</b>
@@ -1764,6 +1802,7 @@ export function SpatialDirectorStudio({
                 ? `把当前视角「${activeShot.name}」拍成图片素材放回画布`
                 : `把当前运镜「${activeShot.name}」录成素材放回画布`
             }
+            disabled={recording || Boolean(trial)}
             onClick={() => triggerShoot([activeShot.id], false)}
           >
             {activeShot.mode === 'still' ? <Camera size={12} /> : <Clapperboard size={12} />} {primaryShootLabel}
@@ -1773,6 +1812,7 @@ export function SpatialDirectorStudio({
             type="button"
             className="sds-out-btn"
             title={`一键按左侧已存机位顺序全部拍成素材并串联到分镜序列（共 ${stageShots.length} 个）`}
+            disabled={recording || Boolean(trial)}
             onClick={() => triggerShoot(stageShots.map((s) => s.id), true)}
           >
             <LayoutGrid size={12} /> 全拍入轨 ({stageShots.length})
@@ -1784,9 +1824,8 @@ export function SpatialDirectorStudio({
       <div
         className="sds-body"
         style={{
-          gridTemplateColumns: showShotList
-            ? `208px minmax(0, 1fr) ${rightWidth}px`
-            : `minmax(0, 1fr) ${rightWidth}px`,
+          gridTemplateColumns: (showShotList ? '192px ' : '') + 'minmax(0, 1fr)' +
+            (showInspector ? ' min(' + rightWidth + 'px, 36vw)' : ''),
         }}
       >
         {/* Left Column: Saved Camera Slots — plain self-explanatory copy */}
@@ -2185,6 +2224,25 @@ export function SpatialDirectorStudio({
           {/* Conditional Bottom Strip: Static Shots stay clean & maximized; Motion Shots get Precision 1:1 Aligned Rehearsal Timeline! */}
           {isMotionShot && (
             <footer className="sds-rail sds-motion-rail" aria-label="动态镜头单镜预演时间轴">
+              {(isSpatialStageTarget || lastRecording?.shot===activeShot.id) &&
+                <div className="creator-motion">
+                  {isSpatialStageTarget && <select disabled={recording} aria-label="试播运镜" value={trial || ''}
+                    onChange={e=>setTrial(e.target.value as SpatialCameraPreset)}>
+                    <option disabled value="">试播运镜…</option>
+                    {CAMERA_PRESET_OPTIONS.filter(o=>o.id!=='static').map(o=>
+                      <option key={o.id} value={o.id}>{o.label.split(' ')[0]}</option>)}
+                  </select>}
+                  {trial ? <>
+                    <button className="button tiny" onClick={stopTrial}>取消试播</button>
+                    <button className="button tiny primary" title="清除本镜机位关键帧并使用所选运镜，可撤销"
+                      onClick={()=>{
+                        updateActiveShot('采用试播运镜', {camera:{...activeShot.camera,cameraPreset:trial},keyframes:withoutCameraKeyframes(activeShot.keyframes)});
+                        stopTrial();
+                      }}>{shotHasManualKf?'替换机位关键帧':'采用运镜'}</button>
+                  </> : recording ? <span>正在录制…</span> :
+                    lastRecording?.shot===activeShot.id && <button type="button" className="button tiny primary"
+                      onClick={()=>onMakeVideo(lastRecording.assetId)}>用刚录的运镜生成视频</button>}
+                </div>}
               <div className="sds-rail-top">
                 <div className="sds-rail-transport">
                   <button type="button" title="回到镜头开头" onClick={() => seekTo(0)}>
@@ -2339,7 +2397,7 @@ export function SpatialDirectorStudio({
         </div>
 
         {/* Right Resizable Inspector: [ 镜头调度 (Shot) | 布景与物体 (Scene) | Agent ] */}
-        <aside className="sds-inspector">
+        {showInspector && <aside className="sds-inspector">
           <div
             className="sds-resizer"
             role="separator"
@@ -2654,7 +2712,7 @@ export function SpatialDirectorStudio({
                       <button
                         type="button"
                         className="sds-link-btn"
-                        onClick={() => updateActiveShot('清空机位关键帧', { keyframes: undefined })}
+                        onClick={() => updateActiveShot('清空机位关键帧', { keyframes: withoutCameraKeyframes(activeShot.keyframes) })}
                       >
                         清空关键帧
                       </button>
@@ -3350,7 +3408,7 @@ export function SpatialDirectorStudio({
           ) : (
             <div className="sds-agent-host">{agentSlot}</div>
           )}
-        </aside>
+        </aside>}
       </div>
     </div>
   );

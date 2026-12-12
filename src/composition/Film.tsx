@@ -1,7 +1,8 @@
 import { PresetContent } from './Presets';
 import { getPreset, isLightHex, resolveProjectStyle } from '../core/presets';
 import { BUILT_IN_FONTS, buildFontFacesCss, resolveFontFamilyCss } from '../core/fonts';
-import { evaluateKeyframeTrack, resolveClipPropsAtFrame } from '../core/keyframes';
+import {evaluateClipAudioGainAtLocalFrame} from '../core/audioEnvelope';
+import { resolveClipPropsAtFrame } from '../core/keyframes';
 import { getClipCompositingOrder, isClipTrackActive } from '../core/tracks';
 import { ThreeCanvas, TeardownStage } from './ThreeStage';
 import { SpatialStage } from './SpatialStage';
@@ -82,20 +83,6 @@ function buildFilterCss(p: Record<string, unknown>): string | undefined {
   }
   if (blur > 0) parts.push(`blur(${blur.toFixed(1)}px)`);
   return parts.length ? parts.join(' ') : undefined;
-}
-
-function computeAudioVolume(f: number, clip: Clip, fps: number): number {
-  const staticBase = Number(clip.props.volume ?? 1);
-  const base = Math.max(0, evaluateKeyframeTrack(clip.keyframes?.volume, f, staticBase));
-  if (base <= 0) return 0;
-  const clipSec = clip.duration / fps;
-  const defaultIn = clip.kind === 'audio' ? Math.min(0.45, clipSec * 0.18) : Math.min(0.05, clipSec * 0.1);
-  const defaultOut = clip.kind === 'audio' ? Math.min(0.7, clipSec * 0.22) : Math.min(0.05, clipSec * 0.1);
-  const fadeInSec = clip.props.fadeIn !== undefined ? Math.max(0, Number(clip.props.fadeIn)) : defaultIn;
-  const fadeOutSec = clip.props.fadeOut !== undefined ? Math.max(0, Number(clip.props.fadeOut)) : defaultOut;
-  const inGain = fadeInSec > 0 ? bounded(f / Math.max(1, fadeInSec * fps)) : 1;
-  const outGain = fadeOutSec > 0 ? bounded((clip.duration - f) / Math.max(1, fadeOutSec * fps)) : 1;
-  return base * Math.min(inGain, outGain);
 }
 
 /**
@@ -776,7 +763,7 @@ function Content({
   const effectiveAudioMuted = Boolean(audioTrackMuted || clip.muted);
   const videoVol: number | ((f: number) => number) = effectiveVideoMuted
     ? 0
-    : (f: number) => computeAudioVolume(f, clip, fps) * (audioGainScale ? audioGainScale(f) : 1);
+    : (f: number) => evaluateClipAudioGainAtLocalFrame(clip, f, fps) * (audioGainScale ? audioGainScale(f) : 1);
   const lutMatrix = Array.isArray(clip.props.lutMatrix) ? (clip.props.lutMatrix as number[]) : undefined;
   const colorLook = clip.props.colorLook;
   const colorLookIntensity = Number(clip.props.colorLookIntensity ?? 100);
@@ -950,7 +937,7 @@ function Content({
         src={src}
         startFrom={clip.sourceIn}
         playbackRate={playbackRate !== 1 ? playbackRate : undefined}
-        volume={(f) => computeAudioVolume(f, clip, fps) * (audioGainScale ? audioGainScale(f) : 1)}
+        volume={(f) => evaluateClipAudioGainAtLocalFrame(clip, f, fps) * (audioGainScale ? audioGainScale(f) : 1)}
       />
     );
   }
@@ -989,7 +976,7 @@ function Content({
     rawFreeze !== null &&
     rawFreeze !== '' &&
     Number.isFinite(Number(rawFreeze));
-  const freezeSrcFrame = hasFreeze ? Math.max(0, Math.round(Number(rawFreeze))) : 0;
+  const freezeSrcFrame = hasFreeze ? Math.max(0, Number(rawFreeze)) : 0;
 
   let mediaNode: React.ReactNode;
   if (clip.kind === 'image') {
@@ -1164,7 +1151,7 @@ export function Film({ project, sequenceId, mediaOrigin, fonts, paused, selected
             rawOutFreeze !== null &&
             rawOutFreeze !== '' &&
             Number.isFinite(Number(rawOutFreeze));
-          const outConsumedFrames = Math.round(outgoingClip.duration * outRate);
+          const outConsumedFrames = outgoingClip.duration * outRate;
           const hasTailHandle =
             outgoingClip.kind === 'video' &&
             !outFrozen &&
@@ -1175,10 +1162,10 @@ export function Film({ project, sequenceId, mediaOrigin, fonts, paused, selected
               ? {
                   ...outgoingClip,
                   sourceIn: outFrozen
-                    ? Math.max(0, Math.round(Number(outgoingClip.props.freezeFrame)))
+                    ? Math.max(0, Number(outgoingClip.props.freezeFrame))
                     : hasTailHandle
                       ? outgoingClip.sourceIn + outConsumedFrames
-                      : Math.max(0, outgoingClip.sourceIn + outConsumedFrames - 1),
+                      : Math.max(0, outgoingClip.sourceIn + outConsumedFrames - outRate),
                   duration: trDur,
                   muted: hasTailHandle ? outgoingClip.muted : true,
                 }

@@ -7,13 +7,12 @@ import type {
   TimelineTrackDef,
 } from './types';
 import {
-  evaluateKeyframeTrack,
   normalizeKeyframeTrack,
   resolveClipPropsAtFrame,
   scaleKeyframesForFps,
   splitKeyframesForSplit,
 } from './keyframes';
-import { clone, uid } from './project';
+import { clone, uid, getEffectivePlaybackRate, splitOperations, sourceAt } from './project';
 import { findTrackForClip, isTrackCompatibleWithClip, resolveSequenceTracks } from './tracks';
 
 export type ClipAttributeCategory =
@@ -125,11 +124,6 @@ function resolveTrackIdForClip(clip: Clip, tracks: readonly TimelineTrackDef[]):
   return findTrackForClip(clip, tracks)?.id || clip.track;
 }
 
-function getEffectivePlaybackRate(clip: Clip): number {
-  const raw = Number(clip.props.playbackRate ?? 1);
-  return Number.isFinite(raw) && raw > 0 ? Math.max(0.25, Math.min(4, raw)) : 1;
-}
-
 function pickDefinedProps(
   source: Record<string, unknown>,
   keys: readonly string[],
@@ -185,7 +179,6 @@ export function rippleTrimToPlayheadOperations(
 
   const tracks = resolveSequenceTracks(sequence);
   const clipTrackKey = resolveTrackIdForClip(clip, tracks);
-  const rate = getEffectivePlaybackRate(clip);
   const ops: EditOperation[] = [];
 
   if (direction === 'start') {
@@ -193,13 +186,7 @@ export function rippleTrimToPlayheadOperations(
     const nextDuration = clip.duration - delta;
     if (nextDuration < 1) return [];
 
-    const isFrozen = clip.props.freezeFrame !== undefined;
-    const nextSourceIn =
-      clip.kind === 'image' || !clip.assetId
-        ? 0
-        : isFrozen
-          ? clip.sourceIn
-          : Math.max(0, clip.sourceIn + Math.round(delta * rate));
+    const nextSourceIn = clip.assetId ? sourceAt(clip, delta) : 0;
 
     const clipChanges: Partial<Clip> = {
       start: Math.max(0, clip.start),
@@ -348,11 +335,10 @@ export function freezeFrameOperations(
   const clipEnd = clip.start + clip.duration;
   const cutFrame = Math.max(clip.start, Math.min(clipEnd, Math.round(playheadFrame)));
   const offset = cutFrame - clip.start;
-  const rate = getEffectivePlaybackRate(clip);
   const freezeSourceFrame =
     clip.props.freezeFrame !== undefined
-      ? Math.max(0, Math.round(Number(clip.props.freezeFrame)))
-      : Math.max(0, clip.sourceIn + Math.round(offset * rate));
+      ? Math.max(0, Number(clip.props.freezeFrame))
+      : sourceAt(clip, Math.min(offset, clip.duration - 1));
 
   const freezeClipId = uid('clip');
   const resolvedAtCut = resolveClipPropsAtFrame(clip, Math.min(Math.max(0, clip.duration - 1), offset));
@@ -383,39 +369,10 @@ export function freezeFrameOperations(
   const ops: EditOperation[] = [];
 
   if (offset > 0 && offset < clip.duration) {
-    // Split into [lead] + [freeze] + [tail]
-    const splitKf = splitKeyframesForSplit(clip.keyframes, offset);
-    const leadChanges: Partial<Clip> = { duration: offset };
-    if (clip.keyframes) leadChanges.keyframes = clampKeyframesToDuration(splitKf.left, offset);
-    if (clip.transitionIn && clip.transitionIn.durationFrames > offset) {
-      leadChanges.transitionIn = {
-        ...clip.transitionIn,
-        durationFrames: Math.max(1, offset),
-      };
-    }
-
-    const tailDuration = clip.duration - offset;
-    const tailClip: Clip = {
-      ...clone(clip),
-      id: uid('clip'),
-      name: `${clip.name} · 2`,
-      start: cutFrame + holdFrames,
-      duration: tailDuration,
-      sourceIn:
-        clip.props.freezeFrame !== undefined
-          ? clip.sourceIn
-          : Math.max(0, clip.sourceIn + Math.round(offset * rate)),
-      locked: false,
-    };
-    delete tailClip.transitionIn;
-    if (splitKf.right) tailClip.keyframes = clampKeyframesToDuration(splitKf.right, tailDuration);
-    else delete tailClip.keyframes;
-
-    ops.push(
-      { type: 'updateClip', sequenceId: sequence.id, clipId: clip.id, changes: leadChanges },
-      { type: 'addClip', sequenceId: sequence.id, clip: freezeClip },
-      { type: 'addClip', sequenceId: sequence.id, clip: tailClip },
-    );
+    // Reuse the ordinary split so alternate takes, keyframes and fade curves stay aligned.
+    const split = splitOperations(sequence, clip, cutFrame);
+    for (const op of split) if (op.type === 'addClip') op.clip.start += holdFrames;
+    ops.push(...split, { type: 'addClip', sequenceId: sequence.id, clip: freezeClip });
   } else if (offset <= 0) {
     // Insert freeze frame immediately before the clip and shift clip right
     freezeClip.start = clip.start;
@@ -434,24 +391,35 @@ export function freezeFrameOperations(
     ops.push({ type: 'addClip', sequenceId: sequence.id, clip: freezeClip });
   }
 
-  // Shift downstream unlocked clips on the same track to prevent overlap
-  const downstream = sequence.clips
-    .filter(
-      (other) =>
-        other.id !== clip.id &&
-        !other.locked &&
-        resolveTrackIdForClip(other, tracks) === clipTrackKey &&
-        other.start >= clipEnd,
-    )
-    .sort((a, b) => a.start - b.start);
-
-  for (const other of downstream) {
-    ops.push({
-      type: 'updateClip',
-      sequenceId: sequence.id,
-      clipId: other.id,
-      changes: { start: other.start + holdFrames },
-    });
+  // Rippling the main visual also moves captions and shot-bound audio. A fixed
+  // music bed or a freeze on an overlay must not retime the main edit.
+  if (findTrackForClip(clip, tracks)?.locked) throw new Error('画面轨道已锁定');
+  for (const other of sequence.clips) {
+    if (other.id === clip.id || other.start + other.duration <= cutFrame) continue;
+    const follows =
+      clip.track === 'visual' &&
+      (other.track === 'caption' || (other.track === 'audio' && other.audioAttachMode === 'shot'));
+    const downstream = resolveTrackIdForClip(other, tracks) === clipTrackKey && other.start >= clipEnd;
+    if (!follows && !downstream) continue;
+    if (other.locked || findTrackForClip(other, tracks)?.locked) {
+      throw new Error('定格将影响已锁定的「' + other.name + '」，请先解锁');
+    }
+    if (other.start < cutFrame && other.track === 'audio') {
+      // Leave silence during the hold instead of stretching the spoken line.
+      const split = splitOperations(sequence, other, cutFrame);
+      for (const op of split) if (op.type === 'addClip') op.clip.start += holdFrames;
+      ops.push(...split);
+    } else {
+      ops.push({
+        type: 'updateClip',
+        sequenceId: sequence.id,
+        clipId: other.id,
+        changes:
+          other.start < cutFrame
+            ? { duration: other.duration + holdFrames }
+            : { start: other.start + holdFrames },
+      });
+    }
   }
 
   return { operations: ops, freezeClipId };
@@ -943,20 +911,4 @@ export function deleteClipsWithAutoRippleOperations(
   return ops;
 }
 
-/** Helper exported for VuMeter / Timeline fade envelope calculation parity. */
-export function evaluateClipAudioGainAtLocalFrame(clip: Clip, localFrame: number, fps: number): number {
-  const staticBase = Number(clip.props.volume ?? 1);
-  const base = Math.max(0, evaluateKeyframeTrack(clip.keyframes?.volume, localFrame, staticBase));
-  if (base <= 0) return 0;
-  const clipSec = clip.duration / Math.max(1, fps);
-  const defaultIn = clip.kind === 'audio' ? Math.min(0.45, clipSec * 0.18) : Math.min(0.05, clipSec * 0.1);
-  const defaultOut = clip.kind === 'audio' ? Math.min(0.7, clipSec * 0.22) : Math.min(0.05, clipSec * 0.1);
-  const fadeInSec = clip.props.fadeIn !== undefined ? Math.max(0, Number(clip.props.fadeIn)) : defaultIn;
-  const fadeOutSec = clip.props.fadeOut !== undefined ? Math.max(0, Number(clip.props.fadeOut)) : defaultOut;
-  const inGain = fadeInSec > 0 ? Math.max(0, Math.min(1, localFrame / Math.max(1, fadeInSec * fps))) : 1;
-  const outGain =
-    fadeOutSec > 0
-      ? Math.max(0, Math.min(1, (clip.duration - localFrame) / Math.max(1, fadeOutSec * fps)))
-      : 1;
-  return base * Math.min(inGain, outGain);
-}
+export { evaluateClipAudioGainAtLocalFrame } from './audioEnvelope';

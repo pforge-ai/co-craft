@@ -1583,6 +1583,31 @@ assert.ok(
     version: 1,
     updatedAt: '',
   };
+  const { planScriptRefresh } = await import('../src/core/storyboard');
+  const manuscript = { ...textEnt, textContent: '列车抵达。\n路灯亮了。' };
+  const draft = newProject('文稿迭代');
+  const assembled = applyOperations(draft, [
+    { type: 'putVaultItem', item: manuscript },
+    ...scriptOutlineToShotOperations(draft.sequences[0], manuscript.textContent,
+      { entityId: manuscript.id, version: 1 }),
+  ]);
+  const draftSeq = assembled.sequences[0];
+  const revised = { ...manuscript, version: 2, textContent: '列车出发。\n路灯亮了。' };
+  assert.equal(planScriptRefresh(draftSeq, manuscript, []).operations.length, 0);
+  const plan = planScriptRefresh(draftSeq, revised, []);
+  assert.equal(plan.changes.length, 1);
+  const updatedDraft = applyOperations(assembled, plan.operations).sequences[0];
+  assert.equal(updatedDraft.clips[1].props.text, '列车出发。');
+  assert.deepEqual(updatedDraft.clips.slice(2), draftSeq.clips.slice(2));
+  assert.equal(updatedDraft.clips[0].id, draftSeq.clips[0].id);
+  assert.equal(updatedDraft.clips[0].duration, draftSeq.clips[0].duration);
+  assert.match(planScriptRefresh(draftSeq, { ...revised, textContent: '删一行。' }, []).blocked, /行数/);
+  draftSeq.clips[0].locked = true;
+  assert.match(planScriptRefresh(draftSeq, revised, []).blocked, /锁定/);
+  draftSeq.clips[0].locked = false;
+  draftSeq.clips[1].props.text = '手改字幕';
+  assert.equal(planScriptRefresh(draftSeq, revised, []).operations.length, 0);
+
   const pMulti = applyOperations(pM1, [
     { type: 'addAsset', asset: { id: 'a_vid_1', name: 'v1.mp4', kind: 'video', path: '/tmp/v1.mp4', duration: 2, createdAt: '' } },
     { type: 'putVaultItem', item: textEnt },
@@ -2349,7 +2374,7 @@ assert.ok(
     hasPexelsKey: false,
   };
 
-  assert.equal(QUICKSTART_PROFILES.length, 6, 'Quickstart should curate 6 primary ecosystems');
+  assert.equal(QUICKSTART_PROFILES.length, 8, 'Quickstart should include Magi and HappyWan');
 
   // Missing API key throws cleanly for cloud profiles
   assert.throws(
@@ -2368,6 +2393,124 @@ assert.ok(
   );
   assert.notEqual(ds.nextSettings.defaults.speech, 'system-speech');
 
+  const { modelInputCapabilities, inferModelFromId } = await import('../src/core/models');
+  const magi = applyQuickstartProfile(ds.nextSettings, {
+    profileId: 'sandai', apiKey: 'fixture-sand', overwriteDefaults: false,
+  });
+  assert.equal(magi.nextSettings.defaults.video, ds.nextSettings.defaults.video);
+  assert.equal(magi.provider.baseUrl, 'https://api.sandai.cn');
+  assert.throws(() => applyQuickstartProfile(baseSettings, {
+    profileId: 'happywan', apiKey: 'fixture-wan', baseUrl: ds.provider.baseUrl,
+  }), /业务空间/);
+  const happy = applyQuickstartProfile(magi.nextSettings, {
+    profileId: 'happywan', apiKey: 'fixture-wan', baseUrl: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1',
+  });
+  assert.equal(happy.addedModelCount, 2);
+  assert.ok(!happy.nextSettings.models.some(m=>m.modelId==='happywan-prime-us'));
+  assert.equal(happy.nextSettings.defaults.agent, ds.nextSettings.defaults.agent);
+  assert.equal(happy.nextSettings.models.find(m => m.id === happy.nextSettings.defaults.video)?.modelId, 'happywan');
+  assert.deepEqual(modelInputCapabilities(inferModelFromId('magi-2', 'sandai')).resolutions, ['1080p']);
+  assert.deepEqual(modelInputCapabilities(inferModelFromId('happywan-prime', 'happywan')).durationRange, [2, 45]);
+
+  const { chooseVideoPlan, videoInputProblem } = await import('../src/components/VideoPlan');
+  const { quoteVideo, matchReferenceSeconds, readVideoUsage, videoMediaIssue } =
+    await import('../src/core/videoDelivery');
+  const { planVisualPlacement } = await import('../src/core/generatedVisual');
+  const { videoConnectionIssue } = await import('../src/core/models');
+  const us = applyQuickstartProfile(baseSettings, {
+    profileId: 'happywan',
+    apiKey: 'fixture-wan',
+    baseUrl: 'https://ws-demo.us-east-1.maas.aliyuncs.com/api/v1',
+  });
+  const primeUS = us.nextSettings.models.find((m) => m.modelId === 'happywan-prime-us')!;
+  assert.ok(primeUS);
+  assert.match(videoConnectionIssue(primeUS, happy.provider, 0, undefined)!, /弗吉尼亚/);
+  assert.match(videoConnectionIssue(primeUS, us.provider, 1, undefined)!, /临时存储/);
+  assert.equal(videoConnectionIssue(primeUS, us.provider, 0, undefined), undefined);
+  const options = {
+    provider: happy.provider,
+    modelId: 'happywan',
+    resolution: '720P',
+    seconds: 4,
+    inputSeconds: 4,
+  };
+  assert.equal(quoteVideo(options)?.low, 4.8);
+  assert.equal(quoteVideo({ ...options, count: 3 })?.label, '预估 ¥14.40');
+  assert.equal(quoteVideo({ ...options, modelId: 'happywan-prime' })?.low, 5.76);
+  assert.equal(quoteVideo({ ...options, seconds: -1 })?.high, 29.4);
+  assert.equal(quoteVideo({ ...options, modelId: 'happywan-prime-us' }), undefined);
+  assert.equal(quoteVideo({ ...options, provider: us.provider, modelId: 'happywan-prime-us' })?.low, 6.5334);
+  assert.equal(quoteVideo({ ...options, resolution: '4K' }), undefined);
+  assert.equal(
+    quoteVideo({ ...options, provider: { ...happy.provider, baseUrl: 'https://custom.invalid' } }),
+    undefined,
+  );
+  assert.equal(
+    quoteVideo({ ...options, provider: magi.provider, modelId: 'magi-2', resolution: '1080p' })?.label,
+    '输出预估 ¥2.00',
+  );
+  assert.deepEqual(
+    readVideoUsage({ input_video_duration: 0, output_video_duration: 4, SR: 720, private: 'discard' }),
+    { input: 0, output: 4, resolution: '720P' },
+  );
+  assert.equal(readVideoUsage({ input_video_duration: -2, output_video_duration: 1 }), undefined);
+  const movie: Asset = {
+    id: 'made',
+    kind: 'video',
+    name: '预演',
+    path: 'local.mp4',
+    duration: 4,
+    createdAt: '',
+    fps: 30,
+  };
+  const standard = happy.nextSettings.models.find((m) => m.modelId === 'happywan')!;
+  assert.equal(matchReferenceSeconds(standard, [movie]), 4);
+  assert.equal(matchReferenceSeconds(standard, [movie, movie]), undefined);
+  assert.equal(matchReferenceSeconds(standard, [{ ...movie, duration: 50 }]), undefined);
+  assert.match(videoMediaIssue(standard, happy.provider, undefined, [{ ...movie, fps: 12 }], [])!, /fps/);
+  assert.match(
+    videoMediaIssue(standard, happy.provider, undefined, [{ ...movie, byteSize: 300e6 }], [])!,
+    /200 MB/,
+  );
+  assert.match(
+    videoMediaIssue(standard, happy.provider, undefined, [{ ...movie, duration: 45 }, movie], [])!,
+    /合计/,
+  );
+  const story = newProject('采用验证');
+  story.assets = [movie];
+  const seq = story.sequences[0];
+  assert.match(videoInputProblem(happy.nextSettings, story, standard, [], [], { seconds: 1 })!, /整数秒/);
+  const base = { ...newClip('shape'), duration: seq.fps * 3 };
+  const cap = { ...newClip('caption'), duration: seq.fps * 2 };
+  const bed = { ...newClip('audio'), duration: seq.fps * 7 };
+  seq.clips = [base, cap, bed];
+  assert.equal(planVisualPlacement(seq, movie).start, base.duration);
+  seq.clips.pop();
+  const adopted = applyOperations(story, [planVisualPlacement(seq, movie, base.id).operation]).sequences[0];
+  assert.equal(adopted.clips[0].takes?.length, 2);
+  assert.equal(adopted.clips[0].duration, base.duration);
+  assert.deepEqual(adopted.clips[1], cap);
+  assert.throws(() => planVisualPlacement(adopted, movie, base.id), /已采用/);
+  assert.throws(() => planVisualPlacement(seq, { ...movie, duration: 2 }, base.id), /偏短/);
+  assert.throws(() => planVisualPlacement(seq, movie, 'stale'), /已更改/);
+  cap.locked = true;
+  assert.throws(() => planVisualPlacement(seq, movie, base.id), /锁定/);
+  cap.locked = false;
+  seq.tracks = [{ id: 'v1', kind: 'visual', name: '主镜', layer: 0, locked: true }];
+  assert.throws(() => planVisualPlacement(seq, movie, base.id), /锁定/);
+  assert.throws(() => planVisualPlacement(seq, movie), /锁定/);
+  console.log('PASS video estimates, media checks and reversible visual adoption');
+  const { validateVideoReferences } = await import('../src/core/models');
+  const videoSettings = structuredClone(happy.nextSettings);
+  videoSettings.providers.forEach(p => { p.hasApiKey = ['happywan', 'sandai'].includes(p.protocol); });
+  const empty = { images: 0, videos: 0, audios: 0, last: false };
+  assert.equal(chooseVideoPlan(videoSettings, '快速预览', empty)?.resolution?.toUpperCase(), '480P');
+  assert.equal(chooseVideoPlan(videoSettings, '高画质', empty)?.resolution?.toUpperCase(), '1080P');
+  assert.ok(chooseVideoPlan(videoSettings, '跟随运镜', { ...empty, videos: 1 }));
+  assert.ok(chooseVideoPlan(videoSettings, '首尾帧', { ...empty, images: 2 }));
+  assert.equal(chooseVideoPlan(videoSettings, '人物一致', { ...empty, images: 100 }), undefined);
+  assert.throws(() => validateVideoReferences(videoSettings.models.find(m => m.modelId === 'happywan')!,
+    2, 0, 0, true), /首尾帧/);
   // Re-applying same profile with existing saved key reuses provider and avoids duplicate models
   const dsSaved: Settings = structuredClone(ds.nextSettings);
   dsSaved.providers = dsSaved.providers.map((p) =>
@@ -2506,6 +2649,209 @@ assert.ok(
   ];
   const afterFreeze = applyOperations(nleProj, freezeFrameOperations(nleSeq, nleSeq.clips[0], 30, 2).operations);
   assert.ok(afterFreeze.sequences[0].clips.some((c) => c.props.freezeFrame === 30), 'Freeze frame creates valid frozen clip');
+  const { markedRange } = await import('../src/core/project');
+  assert.deepEqual(markedRange({ ...nleSeq, inFrame: 60, outFrame: 120 }), { inFrame: 60, outFrame: 120 });
+  assert.deepEqual(markedRange({ ...nleSeq, inFrame: 30 }), { inFrame: 30, outFrame: 180 });
+  assert.equal(markedRange(nleSeq), null);
+  assert.equal(afterFreeze.sequences[0].clips.find(c => c.id === 'cap1')?.duration, 120);
+  assert.equal(afterFreeze.sequences[0].clips.find(c => c.id === 'cap2')?.start, 120);
+  const soundSeq = structuredClone(nleSeq);
+  soundSeq.clips.push(
+    { ...newClip('audio', 0, 'vid_nle'), id: 'line', duration: 90, audioAttachMode: 'shot' },
+    { ...newClip('audio', 40, 'vid_nle'), id: 'music', duration: 90, audioAttachMode: 'timeline' },
+  );
+  const frozenTracks = applyOperations({ ...nleProj, sequences: [soundSeq] },
+    freezeFrameOperations(soundSeq, soundSeq.clips[0], 30, 2).operations).sequences[0].clips;
+  assert.equal(frozenTracks.find(c => c.id === 'music')?.start, 40);
+  assert.ok(frozenTracks.some(c => c.track === 'audio' && c.start === 90 && c.sourceIn === 30));
+  const trialSeq = structuredClone(soundSeq);
+  trialSeq.clips.find(c => c.id === 'music')!.locked = true;
+  const branched = applyOperations({ ...nleProj, sequences: [trialSeq] }, [{
+    type: 'forkSequenceBranch', sourceSequenceId: trialSeq.id, newSequenceId: 'testTrial',
+    branchName: '只改第二镜，保留配乐', preserveLocks: true,
+  }]);
+  const trial = branched.sequences[1];
+  const second = trial.clips.find(c => c.parentClipId === 'v2')!;
+  const music = trial.clips.find(c => c.parentClipId === 'music')!;
+  assert.ok(music.locked && second.id !== 'v2');
+  const limited = { sequenceId: trial.id, clipIds: [second.id], strict: true };
+  const editedTrial = applyOperations(branched, [{
+    type: 'updateClip', sequenceId: trial.id, clipId: second.id, changes: { name: '新第二镜' },
+  }], 'agent', limited);
+  assert.deepEqual(editedTrial.sequences[0], trialSeq);
+  assert.deepEqual(editedTrial.sequences[1].clips.find(c => c.id === music.id), music);
+  assert.throws(() => applyOperations(branched, [{
+    type: 'updateClip', sequenceId: trial.id, clipId: trial.clips[0].id, changes: { name: '越界' },
+  }], 'agent', limited), /范围/);
+  assert.throws(() => applyOperations(nleProj, [{
+    type: 'deleteClip', sequenceId: nleSeq.id, clipId: 'v1', ripple: true,
+  }], 'agent', { sequenceId: nleSeq.id, clipIds: ['v1'], strict: true }), /范围/);
+  assert.throws(() => applyOperations(branched, [{
+    type: 'addClip', sequenceId: trial.id, clip: { ...newClip('caption', 91), duration: 96 },
+  }], 'agent', limited), /范围/);
+  soundSeq.clips[3].locked = true;
+  assert.throws(() => freezeFrameOperations(soundSeq, soundSeq.clips[0], 30), /锁定/);
+  for (const speed of [0.25, 0.5, 1, 1.5, 2, 4]) {
+    const changed = { ...nleSeq.clips[0], sourceIn: 12, duration: Math.floor(180/speed),
+      props: { playbackRate: speed, volume: 0.7 } };
+    const seq = { ...nleSeq, clips: [changed] };
+    const p = { ...nleProj, sequences: [seq] };
+    const at = speed === 0.5 ? 105 : 20;
+    const halves = applyOperations(p, splitOperations(seq, changed, at)).sequences[0].clips;
+    assert.equal(halves[1].sourceIn, 12 + at * speed);
+    assert.equal(halves[0].duration + halves[1].duration, changed.duration);
+    const detached = applyOperations(p, detachAudioFromClipOperations(seq, changed).operations).sequences[0].clips[1];
+    assert.equal(detached.props.playbackRate, speed);
+    assert.equal(detached.sourceIn, 12);
+    assert.equal(detached.props.volume, 0.7);
+  }
+  const { evaluateClipAudioGainAtLocalFrame: gain } = await import('../src/core/audioEnvelope');
+  for (const kind of ['video', 'audio'] as const) {
+    for (const cut of [1, 10, 28, 45, 74, 89]) {
+      const clip = {
+        ...nleSeq.clips[0],
+        kind,
+        track: kind === 'video' ? ('visual' as const) : ('audio' as const),
+        duration: 90,
+        props: { volume: 0.6, fadeIn: 1.25, fadeOut: 1.2 },
+        keyframes: {
+          volume: [
+            { frame: 12, value: 0.2, easing: 'ease-in-out' as const },
+            { frame: 72, value: 0.8 },
+          ],
+        },
+      };
+      const seq = { ...nleSeq, clips: [clip] };
+      const p = { ...nleProj, sequences: [seq] };
+      const halves = applyOperations(p, splitOperations(seq, clip, cut)).sequences[0].clips;
+      const audio =
+        kind === 'video'
+          ? applyOperations(p, detachAudioFromClipOperations(seq, clip).operations).sequences[0].clips[1]
+          : clip;
+      for (let frame = 0; frame < 90; frame++) {
+        const expected = gain(clip, frame, seq.fps);
+        const half = halves[frame < cut ? 0 : 1];
+        assert.ok(
+          Math.abs(expected - gain(half, frame - half.start, seq.fps)) < 1e-6,
+          'split changed gain at ' + frame + ' / ' + cut,
+        );
+        assert.equal(gain(audio, frame, seq.fps), expected);
+      }
+    }
+  }
+  const { transcriptToCaptionClips } = await import('../src/core/project');
+  const transcript = { ...nleProj.assets[0], transcript: { text: '变速字幕',
+    segments: [{ start: 2, end: 4, text: '变速字幕' }] } };
+  const captions = transcriptToCaptionClips({ ...nleSeq, clips: [
+    { ...nleSeq.clips[0], sourceIn: 30, props: { playbackRate: 2 } },
+  ] }, transcript);
+  assert.deepEqual(captions.map(c => [c.start, c.duration]), [[15, 30]]);
+  {
+    const { captionsForPlacement } = await import('../src/core/project');
+    const src = structuredClone(nleProj);
+    const s = src.sequences[0];
+    const media = s.clips[0];
+    s.clips = [media];
+    media.sourceIn = 15.25;
+    media.props.playbackRate = 0.25;
+    media.takes = [0.25, 1.5].map((playbackRate, i) => ({
+      id: 'take' + i,
+      label: 'T' + i,
+      kind: 'video',
+      assetId: media.assetId,
+      sourceIn: 15.25,
+      props: { playbackRate, fadeIn: 0.8 },
+      createdAt: new Date().toISOString(),
+    }));
+    media.activeTakeId = 'take0';
+    const parts = captionsForPlacement(media, 30, [
+      { start: 0, end: 0.6, text: '开头' },
+      { start: 1, end: 3, text: '末尾' },
+    ]);
+    assert.deepEqual(
+      parts.map((c) => [c.start, c.duration]),
+      [
+        [0, 11],
+        [59, 31],
+      ],
+    );
+    const audio = {
+      ...newClip('audio', 0, media.assetId),
+      sourceIn: media.sourceIn,
+      duration: media.duration,
+      props: media.props,
+    };
+    const once = transcriptToCaptionClips(
+      { ...s, clips: [media, audio] },
+      {
+        ...transcript,
+        transcript: { text: '单份', segments: [{ start: 0.6, end: 1, text: '单份' }] },
+      },
+    );
+    assert.deepEqual(
+      once.map((c) => [c.start, c.duration]),
+      [[11, 48]],
+    );
+    let edited = src;
+    for (const at of [3, 6, 9]) {
+      const seq = edited.sequences[0];
+      edited = applyOperations(edited, splitOperations(seq, seq.clips.at(-1)!, at));
+    }
+    const right = edited.sequences[0].clips.at(-1)!;
+    assert.equal(right.sourceIn, 17.5);
+    assert.equal(right.takes?.[1].sourceIn, 28.75);
+    const switched = applyOperations(edited, [
+      {
+        type: 'switchClipTake',
+        sequenceId: s.id,
+        clipId: right.id,
+        takeId: 'take1',
+      },
+    ]);
+    assert.equal(switched.sequences[0].clips.at(-1)!.sourceIn, 28.75);
+    assert.throws(
+      () =>
+        applyOperations(src, [
+          {
+            type: 'updateClip',
+            sequenceId: s.id,
+            clipId: media.id,
+            changes: { sourceIn: NaN },
+          },
+        ]),
+      /有效帧数/,
+    );
+    const convert = (p: typeof src, fps = 25) =>
+      applyOperations(p, [{ type: 'updateSequence', sequenceId: s.id, changes: { fps } }]).sequences[0];
+    const cuts = edited.sequences[0];
+    cuts.inFrame = 30;
+    cuts.outFrame = 60;
+    cuts.markers = [{ id: 'mark', frame: 45, label: '节拍' }];
+    right.keyframes = { x: [{ frame: 30, value: 4 }] };
+    right.transitionIn = { type: 'dissolve', durationFrames: 12 };
+    right.props.freezeFrame = 24.75;
+    const result = convert(edited);
+    assert.deepEqual(
+      result.clips.map((c) => [c.start, c.duration]),
+      [
+        [0, 3],
+        [3, 2],
+        [5, 3],
+        [8, 67],
+      ],
+    );
+    assert.deepEqual([result.inFrame, result.outFrame, result.markers?.[0].frame], [25, 50, 38]);
+    const last = result.clips.at(-1)!;
+    assert.ok(Math.abs(last.takes![1].sourceIn / 25 - 28.75 / 30) < 1e-9);
+    assert.equal(last.keyframes?.x?.[0].frame, 25);
+    assert.equal(last.transitionIn?.durationFrames, 10);
+    assert.equal(last.props.freezeFrame, 20.625);
+    assert.equal(right.props.freezeFrame, 24.75);
+    assert.throws(() => convert(edited, 1), /不足一帧/);
+    right.locked = true;
+    assert.throws(() => convert(edited), /锁定/);
+    assert.equal(cuts.fps, 30);
+  }
   const afterSpeed = applyOperations(nleProj, changeClipSpeedOperations(nleSeq, nleSeq.clips[0], 0.5));
   assert.equal(afterSpeed.sequences[0].clips.find((c) => c.id === 'v1')?.props.playbackRate, 0.5, '0.5x slow-mo validates cleanly');
   const afterRippleW = applyOperations(nleProj, rippleTrimToPlayheadOperations(nleSeq, nleSeq.clips[0], 45, 'end'));

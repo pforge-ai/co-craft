@@ -37,6 +37,10 @@ if (process.env.COCRAFT_DATA_DIR) {
 }
 app.setName('CoCraft');
 
+let draftsReady = false;
+let awaitingDrafts = false;
+let closeApproved = false;
+let quitRequested = false;
 let win: BrowserWindow,
   store: ProjectStore,
   library: Library,
@@ -130,6 +134,23 @@ async function createWindow() {
       sandbox: true,
       webSecurity: true,
     },
+  });
+  // Native visibility can change before Chromium updates document.hidden.
+  // Stop only incidental hover playback. Explicit playback and exports remain independent.
+  const suspendHover = () => emit('suspend-hover', null);
+  win.on('hide', suspendHover);
+  win.on('minimize', suspendHover);
+  win.on('blur', suspendHover);
+  win.on('close', (event) => {
+    if (!draftsReady || closeApproved || win.webContents.isCrashed()) return;
+    event.preventDefault();
+    if (!awaitingDrafts) {
+      awaitingDrafts = true;
+      emit('menu', 'flush-drafts');
+    }
+  });
+  win.webContents.on('did-start-navigation', (_, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) draftsReady = false;
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
     try {
@@ -345,6 +366,22 @@ app
         throw new Error('无权限调用应用接口');
       }
       try {
+        if (method === 'draft.ready') {
+          draftsReady = true;
+          return true;
+        }
+        if (method === 'draft.closed' && awaitingDrafts) {
+          awaitingDrafts = false;
+          closeApproved = payload?.saved === true;
+          if (closeApproved) {
+            if (quitRequested) app.quit();
+            else win.close();
+          } else {
+            quitRequested = false;
+            win.show();
+          }
+          return true;
+        }
         return await dispatchIpcCall(method, payload || {}, ipcContext);
       } catch (e) {
         throw new Error(e instanceof Error ? e.message : String(e));
@@ -413,6 +450,12 @@ app
 let quitting = false;
 app.on('before-quit', (event) => {
   if (quitting) return;
+  if (win && !win.isDestroyed() && draftsReady && !closeApproved && !win.webContents.isCrashed()) {
+    event.preventDefault();
+    quitRequested = true;
+    win.close();
+    return;
+  }
   quitting = true;
   event.preventDefault();
   void Promise.allSettled([

@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { Modal, Spinner } from './ui';
 import type { Sequence, StockVideo, CodeComponent, PreflightIssue } from '../core/types';
-import { durationOf, uid } from '../core/project';
+import { durationOf, markedRange, uid } from '../core/project';
 export { SettingsDialog } from './SettingsDialog';
 
 export function ExportDialog({
@@ -29,12 +29,10 @@ export function ExportDialog({
   onJumpToIssue?: (issue: PreflightIssue) => void;
 }) {
   const totalFrames = Math.max(1, durationOf(sequence));
-  const hasIoRange =
-    typeof sequence.inFrame === 'number' &&
-    typeof sequence.outFrame === 'number' &&
-    sequence.outFrame > sequence.inFrame;
-  const ioStart = hasIoRange ? Math.max(0, Math.min(totalFrames - 1, Math.round(sequence.inFrame!))) : 0;
-  const ioEnd = hasIoRange ? Math.max(ioStart, Math.min(totalFrames - 1, Math.round(sequence.outFrame!))) : totalFrames - 1;
+  const range = markedRange(sequence);
+  const hasIoRange = Boolean(range);
+  const ioStart = range?.inFrame ?? 0;
+  const ioEnd = range?.outFrame ?? totalFrames;
 
   const [scale, setScale] = useState(1),
     [choose, setChoose] = useState(false),
@@ -50,7 +48,9 @@ export function ExportDialog({
     setIssues(null);
     setPreflightError('');
     void window.cocraft
-      .call<PreflightIssue[]>('export.preflight', { sequenceId: sequence.id })
+       .call<PreflightIssue[]>('export.preflight', {
+        sequenceId: sequence.id, range: rangeOnly && hasIoRange ? [ioStart, ioEnd] : undefined,
+      })
       .then((res) => {
         if (!cancelled) setIssues(res);
       })
@@ -66,8 +66,10 @@ export function ExportDialog({
     return () => {
       cancelled = true;
     };
-  }, [sequence.id, revision, preflightRun]);
+  }, [sequence.id, revision, preflightRun, rangeOnly, hasIoRange, ioStart, ioEnd]);
 
+  const draft = issues?.some(i => i.id === 'storyboard-draft');
+  const silent = issues?.some(i => i.id === 'silent-output' || i.id === 'muted-all-audio');
   const hasBlocker = (issues?.some((i) => i.severity === 'blocker') ?? false) || Boolean(preflightError);
 
   return (
@@ -83,15 +85,15 @@ export function ExportDialog({
         </div>
         <div>
           <h3>{sequence.name}</h3>
-          <p>H.264 · AAC · SDR</p>
+          <p>H.264 · {silent ? '无声音轨' : 'AAC'} · SDR</p>
           <div className="export-specs">
             <span>
               {Math.round(sequence.width * scale)} × {Math.round(sequence.height * scale)}
             </span>
             <span>{sequence.fps} fps</span>
             <span>
-              {((rangeOnly && hasIoRange ? ioEnd - ioStart + 1 : totalFrames) / sequence.fps).toFixed(1)} s
-              {rangeOnly && hasIoRange ? ` · I/O 区间 (${ioStart}–${ioEnd}f)` : ''}
+              {((rangeOnly && hasIoRange ? ioEnd - ioStart : totalFrames) / sequence.fps).toFixed(1)} s
+              {rangeOnly && hasIoRange ? ` · ${ioEnd - ioStart} 帧（含第 ${ioStart} 至 ${ioEnd - 1} 帧）` : ''}
             </span>
           </div>
         </div>
@@ -138,6 +140,7 @@ export function ExportDialog({
                   <div>
                     <b>{issue.title}</b>
                     <p>{issue.detail}</p>
+                    {issue.id === 'storyboard-draft' && <button className="button tiny">去补画面</button>}
                   </div>
                 </div>
               ))}
@@ -173,11 +176,11 @@ export function ExportDialog({
         </button>
         <button
           className="button primary"
-          disabled={busy || hasBlocker}
+          disabled={busy || hasBlocker || !issues}
           onClick={async () => {
             setBusy(true);
             try {
-              await onExport(scale, choose, rangeOnly && hasIoRange ? [ioStart, ioEnd] : undefined);
+              await onExport(scale, choose, rangeOnly && hasIoRange ? [ioStart, ioEnd - 1] : undefined);
               onClose();
             } catch (e) {
               setError(String(e).replace(/^Error:.*?Error: /, ''));
@@ -186,7 +189,7 @@ export function ExportDialog({
             }
           }}
         >
-          {busy ? <Spinner /> : <ArrowUpRight size={15} />} 导出成片
+          {busy ? <Spinner /> : <ArrowUpRight size={15} />} {draft ? '导出分镜草稿' : '导出成片'}
         </button>
       </footer>
     </Modal>

@@ -1,3 +1,4 @@
+import {clipFades} from '../core/audioEnvelope';
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import {
   Eye,
@@ -49,8 +50,10 @@ import {
 } from '../core/tracks';
 import {
   detachAudioFromClipOperations,
+  getEffectivePlaybackRate,
   durationOf,
   splitOperations,
+  sourceAt,
   timecode,
   timecodeFrames,
 } from '../core/project';
@@ -693,7 +696,7 @@ const TimelineLanes = React.memo(function TimelineLanes({
                 const asset = c.assetId ? assetsById.get(c.assetId) : undefined;
                 const clipPxWidth = (clip.duration / totalFrames) * contentWidth;
                 const waveBars = Math.max(24, Math.min(120, Math.round(clipPxWidth / 4)));
-                const showWave = (c.kind === 'audio' || c.kind === 'video') && !!asset?.waveform?.length;
+                const showWave = c.props.freezeFrame === undefined && (c.kind === 'audio' || c.kind === 'video') && !!asset?.waveform?.length;
                 const trMeta = c.transitionIn
                   ? BUILT_IN_TRANSITIONS.find((x) => x.id === c.transitionIn?.type)
                   : undefined;
@@ -704,18 +707,15 @@ const TimelineLanes = React.memo(function TimelineLanes({
                 const isCurveOpen = curveClip?.id === c.id;
 
                 const isAudioCapable = c.kind === 'audio' || (c.kind === 'video' && asset?.hasAudio !== false);
-                const fadeInSec =
-                  fadeDrag?.clipId === c.id && fadeDrag.edge === 'in'
-                    ? fadeDrag.seconds
-                    : c.props.fadeIn !== undefined
-                      ? Math.max(0, Number(c.props.fadeIn))
-                      : 0;
-                const fadeOutSec =
-                  fadeDrag?.clipId === c.id && fadeDrag.edge === 'out'
-                    ? fadeDrag.seconds
-                    : c.props.fadeOut !== undefined
-                      ? Math.max(0, Number(c.props.fadeOut))
-                      : 0;
+                const fades = clipFades(c, fps);
+                const changingIn = fadeDrag?.clipId === c.id && fadeDrag.edge === 'in';
+                const changingOut = fadeDrag?.clipId === c.id && fadeDrag.edge === 'out';
+                const fadeInSec = changingIn ? fadeDrag.seconds : fades.fadeIn;
+                const fadeOutSec = changingOut ? fadeDrag.seconds : fades.fadeOut;
+                const inDepth = changingIn ? 100 : (100 * fadeInSec) / (fadeInSec + fades.fadeInOffset || 1);
+                const outDepth = changingOut
+                  ? 100
+                  : (100 * fadeOutSec) / (fadeOutSec + fades.fadeOutOffset || 1);
                 const clipSec = Math.max(0.01, clip.duration / Math.max(1, fps));
                 const fadeInPct = Math.max(0, Math.min(95, (fadeInSec / clipSec) * 100));
                 const fadeOutPct = Math.max(0, Math.min(95, (fadeOutSec / clipSec) * 100));
@@ -838,7 +838,7 @@ const TimelineLanes = React.memo(function TimelineLanes({
                       <WaveformSvg
                         waveform={asset!.waveform!}
                         sourceIn={clip.sourceIn}
-                        clipDuration={clip.duration}
+                        clipDuration={clip.duration * getEffectivePlaybackRate(clip)}
                         assetDurationFrames={(asset!.duration || 1) * fps}
                         volume={c.muted ? 0 : Number(clip.props.volume ?? 1)}
                         bars={waveBars}
@@ -855,12 +855,12 @@ const TimelineLanes = React.memo(function TimelineLanes({
                         {fadeInPct > 0.1 && (
                           <>
                             <polygon
-                              points={`0,0 ${fadeInPct.toFixed(2)},0 0,100`}
+                              points={`0,0 ${fadeInPct.toFixed(2)},0 0,${inDepth}`}
                               fill="rgba(0, 0, 0, 0.38)"
                             />
                             <line
                               x1="0"
-                              y1="100"
+                              y1={inDepth}
                               x2={fadeInPct.toFixed(2)}
                               y2="0"
                               stroke="rgba(255, 255, 255, 0.65)"
@@ -872,14 +872,14 @@ const TimelineLanes = React.memo(function TimelineLanes({
                         {fadeOutPct > 0.1 && (
                           <>
                             <polygon
-                              points={`${(100 - fadeOutPct).toFixed(2)},0 100,0 100,100`}
+                              points={`${(100 - fadeOutPct).toFixed(2)},0 100,0 100,${outDepth}`}
                               fill="rgba(0, 0, 0, 0.38)"
                             />
                             <line
                               x1={(100 - fadeOutPct).toFixed(2)}
                               y1="0"
                               x2="100"
-                              y2="100"
+                              y2={outDepth}
                               stroke="rgba(255, 255, 255, 0.65)"
                               strokeWidth="1.4"
                               vectorEffect="non-scaling-stroke"
@@ -1526,10 +1526,7 @@ export const Timeline = React.memo(function Timeline({
       };
 
       const asset = assetsById.get(clip.assetId || '');
-      const rate =
-        Number(clip.props.playbackRate ?? 1) > 0
-          ? Math.max(0.25, Math.min(4, Number(clip.props.playbackRate ?? 1)))
-          : 1;
+      const rate = getEffectivePlaybackRate(clip);
       const max = asset && asset.kind !== 'image' ? Math.floor(asset.duration * sequence.fps) : Infinity;
 
       const detectHoveredTrackId = (clientY: number): string | undefined => {
@@ -1562,9 +1559,9 @@ export const Timeline = React.memo(function Timeline({
 
         if (effectiveMode === 'slip') {
           const maxSourceIn = Number.isFinite(max)
-            ? Math.max(0, max - Math.round(clip.duration * rate))
+            ? Math.max(0, max - clip.duration * rate)
             : Infinity;
-          sourceIn = Math.max(0, Math.min(maxSourceIn, clip.sourceIn - Math.round(delta * rate)));
+          sourceIn = Math.max(0, Math.min(maxSourceIn, sourceAt(clip, -delta)));
         } else if (effectiveMode === 'move') {
           const clampedDelta = Math.max(minMultiDelta, delta);
           start = Math.max(0, clip.start + clampedDelta);
@@ -1600,7 +1597,7 @@ export const Timeline = React.memo(function Timeline({
               ? 0
               : clip.props.freezeFrame !== undefined
                 ? clip.sourceIn
-                : Math.max(0, clip.sourceIn + Math.round(actualShift * rate));
+                : sourceAt(clip, actualShift);
           dur = clip.duration - actualShift;
         } else if (effectiveMode === 'out') {
           const maxDur =

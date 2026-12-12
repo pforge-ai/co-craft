@@ -40,7 +40,10 @@ import {
 import { AgentThread, TOOL_LABELS } from './AgentThread';
 import { IconButton, Mark, Spinner } from './ui';
 
+import {TrialReview} from './TrialReview';
+
 export interface AgentPanelProps {
+  onTrialAction: React.ComponentProps<typeof TrialReview>['onAction'];
   project: Project;
   sequence: Sequence;
   sequenceId: string;
@@ -141,6 +144,7 @@ export function AgentPanel({
   onAttachFiles,
   onSelectModel,
   onSelectThinkingLevel,
+  onTrialAction,
   onSend,
 }: AgentPanelProps) {
   const isBusy = task?.status === 'running' || (!!task?.id && task.id === connectingTask);
@@ -335,6 +339,19 @@ export function AgentPanel({
       </div>
 
       <div className="composer-wrap">
+        {sequence.parentSequenceId && !sequence.isMainBranch &&
+          <TrialReview key={sequence.id} project={project} sequence={sequence} onAction={onTrialAction} busy={isBusy}/>}
+        {!isBusy && <div className="agent-boundary">
+          <span title={sequence.clips.filter(c=>c.locked).map(c=>c.name).join('、') || sequence.name}>
+            {scope && strictScope ? '仅改「'+scope.name+'」' : (sequence.parentSequenceId && !sequence.isMainBranch ? '仅试剪 · ' : '当前版本 · ')+sequence.name}
+            {' · 锁定 '+sequence.clips.filter(c=>c.locked).length+' 段'}
+          </span>
+          <button type="button" aria-pressed={prompt.includes('/新建分支试剪')}
+            title="发送时另建试剪版本，原版保留"
+            onClick={()=>onSetPrompt(prompt.includes('/新建分支试剪') ? prompt.replace('/新建分支试剪','').trimStart() : '/新建分支试剪 '+prompt)}>
+            {prompt.includes('/新建分支试剪')?'取消试剪':'新版本试剪'}
+          </button>
+        </div>}
         {!chatConnected && (
           <button
             className="connect-hint"

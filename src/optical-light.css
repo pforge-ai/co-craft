@@ -561,26 +561,21 @@
  * Calm Neutral Cards, Living Ghost Fluid (Option C) & Active Comets (Option A)
  * ============================================================================ */
 /* Subtle cursor optical loupe gently illuminating the dot-grid right beneath the pointer */
-:root:not([data-glow='off']) .create-canvas-viewport[data-pointer-in='1'] {
-  background-image:
-    radial-gradient(
-      240px circle at var(--vx, -999px) var(--vy, -999px),
-      rgba(255, 255, 255, 0.036),
-      transparent 72%
-    ),
-    radial-gradient(circle, var(--dot-grid) 1px, transparent 1px);
-  background-size: 100% 100%, 20px 20px;
+/* Move one small, prepainted light instead of repainting the full grid and inheriting
+   changing cursor coordinates through every child on every pointer move. */
+.cc-cursor-light {
+  position: absolute;
+  pointer-events: none;
+  inset: -180px auto auto -180px;
+  width: 360px;
+  height: 360px;
+  background: radial-gradient(circle 240px, rgba(255,255,255,.036), transparent 72%);
 }
-:root[data-theme='light']:not([data-glow='off']) .create-canvas-viewport[data-pointer-in='1'] {
-  background-image:
-    radial-gradient(
-      240px circle at var(--vx, -999px) var(--vy, -999px),
-      rgba(255, 255, 255, 0.45),
-      transparent 72%
-    ),
-    radial-gradient(circle, var(--dot-grid) 1px, transparent 1px);
-  background-size: 100% 100%, 20px 20px;
+:root[data-theme='light'] .cc-cursor-light {
+  background: radial-gradient(circle 240px, rgba(255,255,255,.45), transparent 72%);
 }
+:root[data-glow='off'] .cc-cursor-light,
+.cc-cursor-light[hidden] { display: none; }
 
 :root:not([data-glow='off']) .cc-node-card {
   position: relative;
@@ -685,6 +680,10 @@
   opacity: var(--wire-pulse-opacity);
   filter: drop-shadow(0 0 3px var(--beam-spill));
   animation: cc-wire-photon 1.85s linear infinite;
+}
+:root:not([data-glow='off']) .cc-wire-pulse.ghost {
+  animation-iteration-count: 1;
+  animation-fill-mode: forwards;
 }
 
 /* ── Actively Generating Ghost Card, Shot Card & Workshop Card: Calm Breathing Rim ── */
@@ -860,6 +859,8 @@
  * Motion Effects Off & OS prefers-reduced-motion Guard
  * Stops all continuous comet/fluid/pulse animations while keeping clean glass!
  * ============================================================================ */
+:root[data-motion='off'] .cc-wire-path,
+:root[data-motion='off'] .cc-wire-pulse,
 :root[data-motion='off'] .cc-ai-omnibar::before,
 :root[data-motion='off'] .composer::before,
 :root[data-motion='off'] .cc-ai-omnibar::after,
@@ -891,6 +892,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .cc-wire-path,
+  .cc-wire-pulse,
   .cc-ai-omnibar::before,
   .composer::before,
   .cc-ai-omnibar::after,

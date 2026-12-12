@@ -1,0 +1,130 @@
+{
+  "application": "CoCraft 0.6.0 arm64",
+  "date": "2026-12-12",
+  "visibleViewport": [
+    1439,
+    949
+  ],
+  "cpuSampleSeconds": 5,
+  "cpuPercentOfOneCore": true,
+  "before": {
+    "empty": {
+      "highlighted": 0,
+      "animating": 0,
+      "cpuPercent": 1.39
+    },
+    "selected": {
+      "highlighted": 3,
+      "animating": 3,
+      "cpuPercent": 51.16
+    },
+    "selected-again": {
+      "highlighted": 3,
+      "animating": 3,
+      "cpuPercent": 53.39
+    }
+  },
+  "after": {
+    "empty": {
+      "highlighted": 0,
+      "animating": 0,
+      "cpuPercent": 0.2
+    },
+    "selected": {
+      "highlighted": 3,
+      "animating": 0,
+      "cpuPercent": 3.79
+    },
+    "selected-again": {
+      "highlighted": 3,
+      "animating": 0,
+      "cpuPercent": 1.59
+    }
+  },
+  "syntheticSources": [
+    [
+      {
+        "codec_name": "h264",
+        "width": 320,
+        "height": 180,
+        "r_frame_rate": "30/1",
+        "avg_frame_rate": "62100/2759",
+        "duration": "91.966667",
+        "nb_frames": "2070"
+      },
+      {
+        "codec_name": "aac",
+        "r_frame_rate": "0/0",
+        "avg_frame_rate": "0/0",
+        "duration": "92.000000",
+        "nb_frames": "4314"
+      }
+    ],
+    [
+      {
+        "codec_name": "h264",
+        "width": 320,
+        "height": 180,
+        "r_frame_rate": "60/1",
+        "avg_frame_rate": "60/1",
+        "duration": "4.000000",
+        "nb_frames": "240"
+      },
+      {
+        "codec_name": "aac",
+        "r_frame_rate": "0/0",
+        "avg_frame_rate": "0/0",
+        "duration": "4.000000",
+        "nb_frames": "189"
+      }
+    ]
+  ],
+  "exported": [
+    {
+      "codec_name": "h264",
+      "width": 480,
+      "height": 270,
+      "r_frame_rate": "30/1",
+      "avg_frame_rate": "30/1",
+      "duration": "8.000000",
+      "nb_frames": "240",
+      "side_data_list": [
+        {}
+      ]
+    },
+    {
+      "codec_name": "aac",
+      "r_frame_rate": "0/0",
+      "avg_frame_rate": "0/0",
+      "duration": "8.000000",
+      "nb_frames": "377"
+    }
+  ],
+  "outputSha256": "78009f0b2c4f610c93f5ba504911fc6e2bb18710f1e430ebbfc6995070f43edc",
+  "queue": [
+    {
+      "status": "completed",
+      "range": "选段 00:00.00 – 00:01.00"
+    },
+    {
+      "status": "cancelled",
+      "range": "选段 00:01.00 – 00:02.00"
+    },
+    {
+      "status": "completed",
+      "range": "整片 00:08.00"
+    },
+    {
+      "status": "cancelled",
+      "range": "整片 00:06.00"
+    },
+    {
+      "status": "failed",
+      "range": "选段 00:00.00 – 00:00.10"
+    },
+    {
+      "status": "completed",
+      "range": "选段 00:01.00 – 00:01.50"
+    }
+  ]
+}

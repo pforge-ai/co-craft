@@ -1,8 +1,9 @@
-import { providerModelSuites } from './models';
+import { happyWanSupportsRegion, providerModelSuites, SAND_API, parseHappyWanEndpoint } from './models';
 import { uid } from './project';
 import type { ModelDefinition, ModelUse, ProviderConnection, Settings } from './types';
 
-export type QuickstartProfileId = 'dashscope' | 'ark' | 'minimax' | 'deepseek' | 'openai' | 'local';
+export type QuickstartProfileId =
+  'dashscope' | 'ark' | 'minimax' | 'deepseek' | 'openai' | 'local' | 'sandai' | 'happywan';
 
 export interface QuickstartProfile {
   id: QuickstartProfileId;
@@ -66,6 +67,34 @@ export const QUICKSTART_PROFILES: QuickstartProfile[] = [
     capabilitiesSummary: ['编排', '生图', '视频', '配音'],
     models: minimaxSuite.models,
     defaultRoles: minimaxSuite.defaultRoles,
+  },
+  {
+    id: 'sandai',
+    name: 'Sand AI · Magi',
+    badge: 'Magi 2',
+    tagline: '1080p 视频，支持首尾帧和多素材参考，最长 30 秒',
+    protocol: 'sandai',
+    defaultBaseUrl: SAND_API,
+    requiresKey: true,
+    keyPlaceholder: '输入 Sand AI 组织 API Key',
+    keyHint: '使用已开通 Magi 2 的 Sand AI 组织密钥。参考视频会直传该组织的素材库。',
+    capabilitiesSummary: ['视频', '伴音'],
+    models: providerModelSuites.sandai!.models,
+    defaultRoles: providerModelSuites.sandai!.defaultRoles,
+  },
+  {
+    id: 'happywan',
+    name: '阿里百炼 · HappyWan',
+    badge: '最长 45 秒',
+    tagline: '支持首尾帧、图像、视频与音频参考，可选标准版和优速版',
+    protocol: 'happywan',
+    defaultBaseUrl: '',
+    requiresKey: true,
+    keyPlaceholder: '输入该业务空间的百炼 API Key',
+    keyHint: '使用已开通 HappyWan 的百炼业务空间，密钥和空间必须在同一地域。',
+    capabilitiesSummary: ['视频', '伴音'],
+    models: providerModelSuites.happywan!.models,
+    defaultRoles: providerModelSuites.happywan!.defaultRoles,
   },
   {
     id: 'deepseek',
@@ -175,7 +204,9 @@ export const QUICKSTART_PROFILES: QuickstartProfile[] = [
 ];
 
 export function normalizeBaseUrl(url: string): string {
-  return String(url || '').trim().replace(/\/+$/, '');
+  return String(url || '')
+    .trim()
+    .replace(/\/+$/, '');
 }
 
 export function findMatchingProvider(
@@ -183,11 +214,12 @@ export function findMatchingProvider(
   profile: QuickstartProfile,
   baseUrl?: string,
 ): ProviderConnection | undefined {
+  if (profile.id === 'happywan' && baseUrl === undefined) {
+    return settings.providers.find((p) => p.protocol === 'happywan' && parseHappyWanEndpoint(p.baseUrl));
+  }
   const targetUrl = normalizeBaseUrl(baseUrl || profile.defaultBaseUrl).toLowerCase();
   return settings.providers.find(
-    (p) =>
-      p.protocol === profile.protocol &&
-      normalizeBaseUrl(p.baseUrl).toLowerCase() === targetUrl,
+    (p) => p.protocol === profile.protocol && normalizeBaseUrl(p.baseUrl).toLowerCase() === targetUrl,
   );
 }
 
@@ -215,6 +247,9 @@ export function applyQuickstartProfile(
   if (!profile) throw new Error('未知快速配置方案');
 
   const trimmedUrl = normalizeBaseUrl(input.baseUrl || profile.defaultBaseUrl);
+  if (profile.id === 'happywan' && !parseHappyWanEndpoint(trimmedUrl)) {
+    throw new Error('请填写百炼业务空间 ID 并选择对应地域');
+  }
   if (!trimmedUrl) throw new Error('请填写有效的接口地址');
   const trimmedKey = String(input.apiKey || '').trim();
 
@@ -260,6 +295,7 @@ export function applyQuickstartProfile(
 
   let addedModelCount = 0;
   for (const tpl of modelsToEnsure) {
+    if (profile.id === 'happywan' && !happyWanSupportsRegion(tpl.modelId,parseHappyWanEndpoint(trimmedUrl)?.region)) continue;
     if (!existingByModelId.has(tpl.modelId)) {
       const created: ModelDefinition = {
         id: uid('model'),
@@ -287,8 +323,7 @@ export function applyQuickstartProfile(
     const target = existingByModelId.get(mId);
     if (!target) continue;
     const prevId = next.defaults[use];
-    const shouldAssign =
-      overwrite || !prevId || (use === 'speech' && prevId === 'system-speech');
+    const shouldAssign = overwrite || !prevId || (use === 'speech' && prevId === 'system-speech');
     if (shouldAssign) {
       next.defaults[use] = target.id;
       assignedUses.push(use);

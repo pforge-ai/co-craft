@@ -1,11 +1,4 @@
-import type {
-  Clip,
-  ClipKeyframe,
-  ClipKeyframes,
-  KeyframeEasing,
-  KeyframeProperty,
-  Sequence,
-} from './types';
+import type { Clip, ClipKeyframe, ClipKeyframes, KeyframeEasing, KeyframeProperty, Sequence } from './types';
 
 export const KEYFRAME_EASING_OPTIONS: { id: KeyframeEasing; label: string }[] = [
   { id: 'ease-in-out', label: '平滑缓入缓出' },
@@ -35,7 +28,9 @@ export const KEYFRAME_PROPERTY_RANGES: Record<
   explode: { min: 0, max: 1, step: 0.01, unit: '', defaultVal: 0 },
 };
 
-export function easingToDefaultBezier(easing: KeyframeEasing = 'ease-in-out'): [number, number, number, number] {
+export function easingToDefaultBezier(
+  easing: KeyframeEasing = 'ease-in-out',
+): [number, number, number, number] {
   switch (easing) {
     case 'linear':
       return [0.25, 0.25, 0.75, 0.75];
@@ -54,24 +49,16 @@ export function easingToDefaultBezier(easing: KeyframeEasing = 'ease-in-out'): [
  * Deterministic CSS-standard cubic-bezier solver for [x1, y1, x2, y2].
  * Solves X(u) = t via Newton-Raphson with bisection fallback, returning Y(u).
  */
-export function solveCubicBezier(
-  t: number,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-): number {
+export function solveCubicBezier(t: number, x1: number, y1: number, x2: number, y2: number): number {
   const clampedT = Math.max(0, Math.min(1, t));
   if (clampedT <= 0) return 0;
   if (clampedT >= 1) return 1;
   const cx1 = Math.max(0, Math.min(1, x1));
   const cx2 = Math.max(0, Math.min(1, x2));
-  const sampleX = (u: number) =>
-    3 * (1 - u) * (1 - u) * u * cx1 + 3 * (1 - u) * u * u * cx2 + u * u * u;
+  const sampleX = (u: number) => 3 * (1 - u) * (1 - u) * u * cx1 + 3 * (1 - u) * u * u * cx2 + u * u * u;
   const sampleDX = (u: number) =>
     3 * (1 - u) * (1 - u) * cx1 + 6 * (1 - u) * u * (cx2 - cx1) + 3 * u * u * (1 - cx2);
-  const sampleY = (u: number) =>
-    3 * (1 - u) * (1 - u) * u * y1 + 3 * (1 - u) * u * u * y2 + u * u * u;
+  const sampleY = (u: number) => 3 * (1 - u) * (1 - u) * u * y1 + 3 * (1 - u) * u * u * y2 + u * u * u;
 
   let u = clampedT;
   for (let i = 0; i < 8; i++) {
@@ -128,9 +115,7 @@ export function applyKeyframeEasing(
     }
     case 'ease-in-out':
     default:
-      return clamped < 0.5
-        ? 4 * clamped * clamped * clamped
-        : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
+      return clamped < 0.5 ? 4 * clamped * clamped * clamped : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
   }
 }
 
@@ -141,9 +126,7 @@ export function normalizeKeyframeTrack(points: readonly ClipKeyframe[] | undefin
     if (!Number.isFinite(pt.frame) || !Number.isFinite(pt.value)) continue;
     const frame = Math.max(0, Math.round(pt.frame));
     const validBezier =
-      Array.isArray(pt.bezier) &&
-      pt.bezier.length === 4 &&
-      pt.bezier.every((n) => Number.isFinite(n))
+      Array.isArray(pt.bezier) && pt.bezier.length === 4 && pt.bezier.every((n) => Number.isFinite(n))
         ? ([
             Math.max(0, Math.min(1, pt.bezier[0])),
             Math.max(-1.5, Math.min(2.5, pt.bezier[1])),
@@ -156,6 +139,14 @@ export function normalizeKeyframeTrack(points: readonly ClipKeyframe[] | undefin
       value: pt.value,
       easing: pt.easing || 'ease-in-out',
       ...(validBezier ? { bezier: validBezier } : {}),
+      ...(Array.isArray(pt.easingRange) &&
+      pt.easingRange.length === 2 &&
+      pt.easingRange.every(Number.isFinite) &&
+      pt.easingRange[0] >= 0 &&
+      pt.easingRange[1] <= 1 &&
+      pt.easingRange[1] > pt.easingRange[0]
+        ? { easingRange: pt.easingRange }
+        : {}),
     });
   }
   return [...byFrame.values()].sort((a, b) => a.frame - b.frame);
@@ -186,7 +177,14 @@ export function evaluateKeyframeTrack(
     if (localFrame >= a.frame && localFrame <= b.frame) {
       if (b.frame <= a.frame) return b.value;
       const rawT = (localFrame - a.frame) / (b.frame - a.frame);
-      const eased = applyKeyframeEasing(rawT, a.easing || 'ease-in-out', a.bezier);
+      const ease = (t: number) => applyKeyframeEasing(t, a.easing || 'ease-in-out', a.bezier);
+      let eased = ease(rawT);
+      if (a.easingRange) {
+        const [start, end] = a.easingRange;
+        const lo = ease(start),
+          span = ease(end) - lo;
+        if (Math.abs(span) > 1e-10) eased = (ease(start + rawT * (end - start)) - lo) / span;
+      }
       return a.value + (b.value - a.value) * eased;
     }
   }
@@ -308,6 +306,7 @@ export function splitKeyframesForSplit(
   for (const [prop, arr] of Object.entries(keyframes) as [KeyframeProperty, ClipKeyframe[] | undefined][]) {
     if (!arr?.length) continue;
     const sorted = normalizeKeyframeTrack(arr);
+    if (!sorted.length) continue;
     const boundaryVal = evaluateKeyframeTrack(sorted, splitOffset, sorted[0].value);
     const leftPts = sorted.filter((p) => p.frame < splitOffset);
     const rightPts = sorted
@@ -315,17 +314,21 @@ export function splitKeyframesForSplit(
       .map((p) => ({ ...p, frame: p.frame - splitOffset }));
     const exactPt = sorted.find((p) => p.frame === splitOffset);
 
-    if (leftPts.length > 0 || exactPt) {
-      const boundaryEase = exactPt?.easing || leftPts[leftPts.length - 1]?.easing || 'ease-in-out';
-      left[prop] = normalizeKeyframeTrack([...leftPts, { frame: splitOffset, value: boundaryVal, easing: boundaryEase }]);
+    const prev = leftPts.at(-1);
+    const next = sorted.find((p) => p.frame > splitOffset);
+    const boundary: ClipKeyframe = { ...(exactPt || prev || sorted[0]), frame: 0, value: boundaryVal };
+    // A cut must not restart the easing function or lose the held value outside the keyed span.
+    if (!exactPt && prev && next && prev.easing !== 'linear' && prev.easing !== 'hold') {
+      const [start, end] = prev.easingRange || [0, 1];
+      const mid = start + ((end - start) * (splitOffset - prev.frame)) / (next.frame - prev.frame);
+      leftPts[leftPts.length - 1] = { ...prev, easingRange: [start, mid] };
+      boundary.easingRange = [mid, end];
     }
-    if (rightPts.length > 0 || exactPt) {
-      const prevPt = [...sorted].reverse().find((p) => p.frame <= splitOffset);
-      right[prop] = normalizeKeyframeTrack([
-        { frame: 0, value: boundaryVal, easing: exactPt?.easing || prevPt?.easing || 'ease-in-out' },
-        ...rightPts,
-      ]);
-    }
+    left[prop] = normalizeKeyframeTrack([
+      ...leftPts,
+      { frame: splitOffset, value: boundaryVal, easing: 'linear' },
+    ]);
+    right[prop] = normalizeKeyframeTrack([boundary, ...rightPts]);
   }
   return {
     left: Object.keys(left).length > 0 ? left : undefined,
@@ -336,13 +339,14 @@ export function splitKeyframesForSplit(
 export function scaleKeyframesForFps(
   keyframes: ClipKeyframes | undefined,
   scale: number,
+  duration = Infinity,
 ): ClipKeyframes | undefined {
   if (!keyframes || Math.abs(scale - 1) < 1e-4) return keyframes;
   const out: ClipKeyframes = {};
   for (const [prop, arr] of Object.entries(keyframes) as [KeyframeProperty, ClipKeyframe[] | undefined][]) {
     if (!arr?.length) continue;
     out[prop] = normalizeKeyframeTrack(
-      arr.map((p) => ({ ...p, frame: Math.max(0, Math.round(p.frame * scale)) })),
+      arr.map((p) => ({ ...p, frame: Math.min(duration - 1, Math.max(0, Math.round(p.frame * scale))) })),
     );
   }
   return Object.keys(out).length > 0 ? out : undefined;

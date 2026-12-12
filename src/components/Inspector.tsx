@@ -1,3 +1,4 @@
+import {clipFades} from '../core/audioEnvelope';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Lock,
@@ -417,6 +418,63 @@ function PropToggleSection({
   );
 }
 
+function FrameRateControl({
+  sequence,
+  onEdit,
+  locked,
+}: {
+  sequence: Sequence;
+  onEdit: (name: string, operations: EditOperation[]) => void;
+  locked: boolean;
+}) {
+  const [rate, setRate] = useState(sequence.fps);
+  const options = Array.from(new Set([24, 25, 30, 50, 60, sequence.fps])).sort((a, b) => a - b);
+  return (
+    <section className="ins-sec">
+      <div className="ins-sec-head">
+        <h4>成片帧率</h4>
+        <select
+          aria-label="成片帧率"
+          value={rate}
+          disabled={locked}
+          onChange={(e) => setRate(Number(e.target.value))}
+        >
+          {options.map((fps) => (
+            <option key={fps} value={fps}>
+              {fps} fps
+            </option>
+          ))}
+        </select>
+      </div>
+      {!locked && rate !== sequence.fps && (
+        <>
+          <p className="inspector-hint">片段、字幕和标记将按时间对齐到最近一帧。速度不变，可撤销。</p>
+          <div className="fps-actions">
+            <button className="button" type="button" onClick={() => setRate(sequence.fps)}>
+              取消
+            </button>
+            <button
+              className="button primary"
+              type="button"
+              onClick={() => {
+                onEdit('调整成片帧率为 ' + rate + ' fps', [
+                  {
+                    type: 'updateSequence',
+                    sequenceId: sequence.id,
+                    changes: { fps: rate },
+                  },
+                ]);
+              }}
+            >
+              应用 {rate} fps
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 export const Inspector = React.memo(function Inspector({
   clip,
   selectedClipIds = [],
@@ -485,7 +543,7 @@ export const Inspector = React.memo(function Inspector({
   }, [clip?.id, clip?.kind, mediaTab]);
 
   if (!clip) {
-    const hasLocked = sequence.clips.some((c) => c.locked);
+    const hasLocked = sequence.clips.some((c) => c.locked) || !!sequence.tracks?.some(t=>t.locked);
     return (
       <div className="inspector canvas-inspector compact">
         <div className="inspector-title">
@@ -526,9 +584,10 @@ export const Inspector = React.memo(function Inspector({
               );
             })}
           </div>
-          {hasLocked && <p className="inspector-hint">序列包含已锁定片段，解锁后可修改画幅或底色。</p>}
+          {hasLocked && <p className="inspector-hint">先解锁片段和轨道，再修改画幅、帧率或底色。</p>}
         </section>
 
+        <FrameRateControl key={sequence.id + '-' + sequence.fps} sequence={sequence} locked={hasLocked} onEdit={onEdit} />
         <section className="ins-sec">
           <div className="ins-sec-head">
             <h4>画布底色</h4>
@@ -966,13 +1025,7 @@ export const Inspector = React.memo(function Inspector({
         <ScrubInput
           prefix="入"
           label="音频淡入"
-          value={
-            clip.props.fadeIn !== undefined
-              ? Number(Number(clip.props.fadeIn).toFixed(2))
-              : clip.kind === 'audio'
-                ? Number(Math.min(0.45, (clip.duration / sequence.fps) * 0.18).toFixed(2))
-                : 0.05
-          }
+          value={Number(clipFades(clip,sequence.fps).fadeIn.toFixed(2))}
           suffix="s"
           step={0.05}
           min={0}
@@ -983,13 +1036,7 @@ export const Inspector = React.memo(function Inspector({
         <ScrubInput
           prefix="出"
           label="音频淡出"
-          value={
-            clip.props.fadeOut !== undefined
-              ? Number(Number(clip.props.fadeOut).toFixed(2))
-              : clip.kind === 'audio'
-                ? Number(Math.min(0.7, (clip.duration / sequence.fps) * 0.22).toFixed(2))
-                : 0.05
-          }
+          value={Number(clipFades(clip,sequence.fps).fadeOut.toFixed(2))}
           suffix="s"
           step={0.05}
           min={0}

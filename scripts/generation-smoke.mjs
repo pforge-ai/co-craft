@@ -54,7 +54,7 @@ const [png, jpeg, video, wav] = await Promise.all(
   ),
 );
 const secrets = Object.fromEntries(
-  ['open', 'agent', 'google', 'anthropic', 'ark', 'dash', 'minimax'].map((id) => [id, 'fixture-' + randomUUID()]),
+  ['open', 'agent', 'google', 'anthropic', 'ark', 'dash', 'minimax', 'sandai', 'happywan'].map((id) => [id, 'fixture-' + randomUUID()]),
 );
 const failures = [];
 const submissions = new Map();
@@ -369,6 +369,45 @@ const endpoint = await serve(async (req, res) => {
     );
   }
   const data = await body(req);
+  if (path === '/sandai/v1/balance') return json(res, { availableBalance: '0.00', currency: 'CNY' });
+  if (path === '/sandai/v1/assets') {
+    assert.ok(data.get('file')?.size);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end('{"id":9223372036854775805}');
+  }
+  if (path === '/sandai/compatible/ark/api/v3/contents/generations/tasks') {
+    assert.equal(data.model, 'magi-2');
+    assert.equal(data.resolution, '1080p');
+    assert.equal(data.ratio, '16:9');
+    assert.equal(data.camera_fixed, undefined);
+    assert.equal(data.generate_audio, false);
+    assert.equal(data.duration, 30);
+    assert.deepEqual(data.content.map((c) => c.role), [undefined, 'reference_image', 'reference_video', 'reference_audio']);
+    assert.equal(data.content[2].video_url.url, 'asset://9223372036854775805');
+    assert.equal(data.content[3].audio_url.url, 'asset://9223372036854775805');
+    return json(res, { id: '99999999999999999' });
+  }
+  if (path === '/sandai/compatible/ark/api/v3/contents/generations/tasks/99999999999999999')
+    return json(res, { status: 'succeeded', content: { video_url: cdn + '/video.mp4' } });
+  if (path === '/happywan/api/v1/services/aigc/video-generation/video-synthesis') {
+    assert.equal(req.headers['x-dashscope-async'], 'enable');
+    assert.equal(data.model, 'happywan-prime');
+    assert.equal(data.parameters.ratio, 'adaptive');
+    assert.equal(data.parameters.resolution, '720P');
+    assert.equal(data.parameters.duration, 45);
+    if (data.parameters.reference_task_type === 'reference') {
+      assert.equal(req.headers['x-dashscope-ossresourceresolve'], 'enable');
+      assert.deepEqual(data.input.media.map((m) => m.type), ['reference_image','reference_video','reference_audio']);
+      assert.match(data.input.media[1].url, /^oss:\/\//);
+      assert.equal(data.input.prompt, '图1 视频1 音频1');
+    } else {
+      assert.equal(data.parameters.reference_task_type, 'auto');
+      if (data.input.media) assert.deepEqual(data.input.media.map((m) => m.type), ['first_frame', 'last_frame']);
+    }
+    return json(res, { output: { task_id: 'happy-task', task_status: 'PENDING' } });
+  }
+  if (path === '/happywan/api/v1/tasks/happy-task')
+    return json(res, { usage: {input_video_duration:3,output_video_duration:5.25,SR:720,extra:'redacted'}, output: { task_status: 'SUCCEEDED', video_url: cdn + '/video.mp4' } });
   if (path.endsWith('/images/generations')) {
     assert.ok(data.prompt);
     if (provider === 'ark') {
@@ -641,10 +680,10 @@ const endpoint = await serve(async (req, res) => {
       return json(res, { output: { audio: { data: wav.toString('base64') } } });
     }
   }
-  if (path === '/dash/api/v1/uploads') {
+  if (path === '/dash/api/v1/uploads' || path === '/happywan/api/v1/uploads') {
     const sp = new URL(req.url, 'http://localhost').searchParams;
     assert.equal(sp.get('action'), 'getPolicy');
-    assert.equal(sp.get('model'), 'wan3.0-video');
+    assert.equal(sp.get('model'), provider === 'happywan' ? 'happywan-prime' : 'wan3.0-video');
     assert.equal(req.headers['x-dashscope-ossresourceresolve'], 'enable');
     return json(res, {
       data: {
@@ -722,6 +761,8 @@ const providers = [
   connect('ark', 'ark', endpoint + '/ark/api/v3'),
   connect('dash', 'dashscope', endpoint + '/dash/api/v1'),
   connect('minimax', 'minimax', endpoint + '/minimax'),
+  connect('sandai', 'sandai', endpoint + '/sandai'),
+  connect('happywan', 'happywan', endpoint + '/happywan/api/v1'),
   connect('open', 'openai', endpoint + '/open/v1'),
   connect('agent', 'openai', endpoint + '/agent/v1'),
   connect('google', 'google', endpoint),
@@ -745,6 +786,8 @@ const models = [
   model('image-z', 'dash', 'dashscope-image', 'z-image-turbo', ['image']),
   model('image-mm-h3', 'minimax', 'minimax-image', 'MiniMax-H3-Image', ['image']),
   model('image-mm-01', 'minimax', 'minimax-image', 'image-01', ['image']),
+  model('video-magi', 'sandai', 'ark-video', 'magi-2', ['video'], { camera_fixed: true }),
+  model('video-happy', 'happywan', 'dashscope-video', 'happywan-prime', ['video'], { ratio: 'adaptive', resolution: '720P' }),
   model('video-ark', 'ark', 'ark-video', 'ark-endpoint-id', ['video']),
   model('video-seedance25', 'ark', 'ark-video', 'doubao-seedance-2-5', ['video']),
   model('video-dash', 'dash', 'dashscope-video', 'wan2.6-i2v', ['video']),
@@ -1173,6 +1216,45 @@ try {
   ).asset;
   assertOmniLineage(wan3Omni, 'DashScope Wan 3.0 omni');
   assert.equal(dashOssUploads, 2, 'DashScope temp OSS uploaded video + audio');
+  assert.equal((await call('providers.inspect', { providerId: 'sandai' })).verified, true);
+  assert.equal((await call('providers.inspect', { providerId: 'happywan' })).verified, false);
+  const refMoviePath = join(temp, 'ref.mp4');
+  execFileSync(join(mediaTools, 'ffmpeg'), [
+    '-v', 'error', '-loop', '1', '-framerate', '24', '-i', join(root, 'resources/public/studio/tram.jpg'),
+    '-vf', 'scale=640:360', '-t', '3', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', refMoviePath,
+  ], { env: { ...process.env, DYLD_LIBRARY_PATH: mediaTools } });
+  const refAudioPath = join(root, 'resources/public/studio/braam-low.wav');
+  const media = (await call('media.import', { paths: [refMoviePath, refAudioPath] })).project.assets;
+  const mixed = {
+    use: 'video', prompt: '@图1 @视频1 @音频1', referenceAssetIds: [img.id],
+    referenceVideoAssetIds: [media.find(a => a.path === refMoviePath).id],
+    referenceAudioAssetIds: [media.find(a => a.path === refAudioPath).id],
+  };
+  await assert.rejects(call('generation.start', { ...mixed, modelId: 'video-magi', seconds: 31 }), /整数秒/);
+  await assert.rejects(call('generation.start', { ...mixed, modelId: 'video-happy', lastFrameAssetId: img2.id }), /互斥/);
+  for (const request of [
+    { ...mixed, modelId: 'video-magi', seconds: 30, generateAudio: false },
+    { ...mixed, modelId: 'video-happy', seconds: 45 },
+    { use: 'video', modelId: 'video-happy', seconds: 45, prompt: '海岸' },
+    { use: 'video', modelId: 'video-happy', seconds: 45, prompt: '开场', referenceAssetId: img.id, lastFrameAssetId: img2.id },
+  ]) {
+    const result = await generate(request);
+    assert.ok(result.asset.duration > 0 && result.asset.thumbnail);
+    const info=result.asset.videoDelivery;
+    assert.ok(info.elapsedSeconds>=0);
+    assert.equal(info.estimate,undefined,'custom gateways have no official quote');
+    if(request.modelId==='video-happy'){
+      assert.ok(info.reported);
+      assert.equal(info.output,5.25);
+      assert.equal(info.input,3);
+      assert.equal(info.resolution,'720P');
+    } else {
+      assert.ok(!info.reported);
+      assert.equal(info.output,result.asset.duration);
+    }
+  }
+  assert.equal(dashOssUploads, 4);
+  console.log('PASS Sand AI Magi 2 and HappyWan video, references, upload, polling and import');
 
   await assert.rejects(
     call('generation.start', {

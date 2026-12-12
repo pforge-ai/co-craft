@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { dir as compositorDir } from '@remotion/compositor-darwin-arm64';
 import { atomicJSON, readJSON } from './store';
 import type { Project, Job, EditOperation, FontEntry } from '../src/core/types';
-import { uid, clone, newClip } from '../src/core/project';
+import { uid, clone, newClip, durationOf, timecode } from '../src/core/project';
 import type { MediaServer } from './server';
 import type { OffscreenCaptureService } from './offscreen-capture';
 
@@ -15,6 +15,10 @@ export class JobService {
   jobs: Job[] = [];
   private internalJobs = new Map<string, Job>();
   private posterPending = new Map<string, Promise<string | null>>();
+  // One MP4 encoder per app. Still previews and the director's own GPU capture queue stay interactive.
+  private renderQueue = new Map<Job, () => Promise<void>>();
+  private activeRender?: Job;
+  private shuttingDown = false;
   private processes = new Map<string, Electron.UtilityProcess>();
   private controllers = new Map<string, AbortController>();
   private settling = new Map<string, Promise<void>>();
@@ -296,6 +300,30 @@ export class JobService {
     return task;
   }
 
+  private startNextRender() {
+    if (this.activeRender || this.shuttingDown) return;
+    const entry = this.renderQueue.entries().next().value;
+    if (!entry) return;
+    const [job, start] = entry;
+    this.renderQueue.delete(job);
+    this.activeRender = job;
+    job.status = 'running';
+    job.stage = '准备导出';
+    void start()
+      .catch(async (err) => {
+        if (job.status !== 'running') return;
+        job.status = 'failed';
+        job.stage = '导出失败';
+        job.error = err instanceof Error ? err.message : String(err);
+        if (!this.internalJobs.has(job.id)) await this.persist();
+      })
+      .finally(() => {
+        this.activeRender = undefined;
+        this.startNextRender();
+      })
+      .catch((err) => console.error('保存导出状态失败', err));
+  }
+
   async render(
     project: Project,
     sequenceId: string,
@@ -311,17 +339,31 @@ export class JobService {
     } = {},
   ): Promise<Job> {
     await mkdir(join(output, '..'), { recursive: true });
+    if (this.shuttingDown) throw new Error('应用正在关闭');
     if (existsSync(output)) throw new Error('导出文件已存在，请使用新文件名');
+    if (
+      this.activeRender?.output === output ||
+      this.jobs.some((j) => j.output === output && (j.status === 'queued' || j.status === 'running'))
+    )
+      throw new Error('已有作业正在写入此文件，请使用新文件名');
+    const fullExport = !options.still && !(this.capture && options.preferOffscreenVideo);
     const seq = project.sequences.find((s) => s.id === sequenceId);
     if (!seq) throw new Error('成片不存在');
     const silent = !!options.silent;
+    const range = options.frameRange;
+    const exportLabel = fullExport
+      ? range
+        ? '选段 ' + timecode(range[0], seq.fps) + ' – ' + timecode(range[1] + 1, seq.fps)
+        : '整片 ' + timecode(durationOf(seq), seq.fps)
+      : undefined;
     const job: Job = {
       id: uid('job'),
       name: `${seq.name} · v${project.revision}`,
       type: 'export',
-      status: 'running',
+      exportLabel,
+      status: fullExport ? 'queued' : 'running',
       progress: 0,
-      stage: options.still ? '生成预览帧' : options.preferOffscreenVideo ? '准备 GPU 录制' : '准备导出',
+      stage: fullExport ? '排队中 · 等待上一份成片导出' : options.still ? '生成预览帧' : '准备 GPU 录制',
       output,
       createdAt: new Date().toISOString(),
       revision: project.revision,
@@ -334,8 +376,14 @@ export class JobService {
       this.internalJobs.set(job.id, job);
     } else {
       this.jobs.unshift(job);
-      await this.persist();
+      try {
+        await this.persist();
+      } catch (error) {
+        this.jobs = this.jobs.filter((j) => j.id !== job.id);
+        throw error;
+      }
     }
+    if (job.status === 'cancelled' || this.shuttingDown) return job;
 
     // Fast Metal GPU offscreen capture path inside Electron — zero Google Chrome launches, zero Dock bounces!
     if (this.capture && (options.still || options.preferOffscreenVideo)) {
@@ -385,75 +433,114 @@ export class JobService {
       return job;
     }
 
-    const registeredAssetIds = this.media.register(project.assets);
-    let assetsReleased = false;
-    const releaseAssets = () => {
-      if (assetsReleased) return;
-      assetsReleased = true;
-      this.media.unregisterRenderAssets(registeredAssetIds);
-    };
-    const worker = utilityProcess.fork(this.workerPath, [], {
-      stdio: 'pipe',
-      serviceName: 'CoCraft Renderer',
-      cwd: join(this.root, 'render-cache'),
-    });
-    this.processes.set(job.id, worker);
-    let stderr = '';
-    worker.stderr?.on('data', (data) => (stderr = (stderr + data).slice(-2000)));
-    let last = 0;
-    worker.on('message', async (data: any) => {
-      if (job.status !== 'running') return;
-      if (data.type === 'progress') {
-        job.progress = data.progress;
-        job.stage = data.stage;
-        if (!silent && Date.now() - last > 250) {
-          last = Date.now();
-          this.onChange(this.jobs);
-        }
-      }
-      if (data.type === 'done' || data.type === 'error') {
-        job.status = data.type === 'done' ? 'completed' : 'failed';
-        job.progress = data.type === 'done' ? 1 : job.progress;
-        job.stage = data.type === 'done' ? '导出完成' : '导出失败';
-        job.error = data.error;
-        this.processes.delete(job.id);
-        releaseAssets();
-        worker.kill();
-        if (!silent) await this.persist();
-      }
-    });
-    worker.on('exit', async (code) => {
-      this.processes.delete(job.id);
-      releaseAssets();
-      if (job.status === 'running') {
-        job.status = 'failed';
-        job.error = stderr || `渲染进程退出 (${code})`;
-        job.stage = '导出失败';
-        if (!silent) await this.persist();
-      }
-    });
-    const hasBundle = existsSync(join(this.renderDir, 'index.html'));
-    const unpackedCompositorDir = compositorDir.replace('app.asar/', 'app.asar.unpacked/');
-    const binariesDirectory = existsSync(join(process.resourcesPath || '', 'media-tools', 'ffmpeg'))
-      ? join(process.resourcesPath, 'media-tools')
-      : existsSync(join(unpackedCompositorDir, 'ffmpeg'))
-        ? unpackedCompositorDir
+    // Each call holds the project revision passed in by the store, even across project switches.
+    const start = async () => {
+      if (!silent && fullExport) await this.persist();
+      if (this.shuttingDown || job.status !== 'running') return;
+      if (existsSync(output)) throw new Error('导出文件已存在，请使用新文件名');
+      const hasBundle = existsSync(join(this.renderDir, 'index.html'));
+      const unpackedCompositorDir = compositorDir.replace('app.asar/', 'app.asar.unpacked/');
+      const binariesDirectory = existsSync(join(process.resourcesPath || '', 'media-tools', 'ffmpeg'))
+        ? join(process.resourcesPath, 'media-tools')
+        : existsSync(join(unpackedCompositorDir, 'ffmpeg'))
+          ? unpackedCompositorDir
+          : undefined;
+      const loadedFonts = this.getFonts
+        ? (await this.getFonts()).filter((f) => Boolean(f.urlPath))
         : undefined;
-    const loadedFonts = this.getFonts ? (await this.getFonts()).filter((f) => Boolean(f.urlPath)) : undefined;
-    worker.postMessage({
-      type: 'render',
-      serveUrl: hasBundle ? this.media.origin + '/render/index.html' : undefined,
-      entryPoint: hasBundle ? undefined : this.devRoot ? join(this.devRoot, 'src/composition/register.tsx') : undefined,
-      publicDir: this.devRoot ? join(this.devRoot, 'resources/public') : undefined,
-      props: { project, sequenceId, mediaOrigin: this.media.origin, ...(loadedFonts?.length ? { fonts: loadedFonts } : {}) },
-      binariesDirectory,
-      output,
-      ...options,
-    });
+      if (this.shuttingDown || job.status !== 'running') return;
+      const payload = {
+        type: 'render',
+        serveUrl: hasBundle ? this.media.origin + '/render/index.html' : undefined,
+        entryPoint: hasBundle
+          ? undefined
+          : this.devRoot
+            ? join(this.devRoot, 'src/composition/register.tsx')
+            : undefined,
+        publicDir: this.devRoot ? join(this.devRoot, 'resources/public') : undefined,
+        props: {
+          project,
+          sequenceId,
+          mediaOrigin: this.media.origin,
+          ...(loadedFonts?.length ? { fonts: loadedFonts } : {}),
+        },
+        binariesDirectory,
+        output,
+        ...options,
+      };
+      const registered = this.media.register(project.assets);
+      try {
+        await this.runWorker(job, payload, silent);
+      } finally {
+        this.media.unregisterRenderAssets(registered);
+        await this.cleanupCancelledRender(job);
+      }
+      if (!silent) await this.persist();
+    };
+    if (fullExport) {
+      this.renderQueue.set(job, start);
+      this.startNextRender();
+    } else {
+      void start()
+        .catch(async (err) => {
+          if (job.status === 'running') {
+            job.status = 'failed';
+            job.error = err instanceof Error ? err.message : String(err);
+            job.stage = '生成失败';
+            if (!silent) await this.persist();
+          }
+        })
+        .catch((err) => console.error('保存预览状态失败', err));
+    }
     return job;
   }
 
+  // Cancellation keeps the slot until the process has actually exited.
+  private runWorker(job: Job, payload: object, silent: boolean): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const worker = utilityProcess.fork(this.workerPath, [], {
+        stdio: 'pipe',
+        serviceName: 'CoCraft Renderer',
+        cwd: join(this.root, 'render-cache'),
+      });
+      this.processes.set(job.id, worker);
+      let stderr = '';
+      worker.stderr?.on('data', (data) => (stderr = (stderr + data).slice(-2000)));
+      let last = 0;
+      worker.on('message', (data: any) => {
+        if (job.status !== 'running') return;
+        if (data.type === 'progress') {
+          job.progress = data.progress;
+          job.stage = data.stage;
+          if (!silent && Date.now() - last > 250) {
+            last = Date.now();
+            this.onChange(this.jobs);
+          }
+        } else if (data.type === 'done' || data.type === 'error') {
+          job.status = data.type === 'done' ? 'completed' : 'failed';
+          job.progress = data.type === 'done' ? 1 : job.progress;
+          job.stage = data.type === 'done' ? '导出完成' : '导出失败';
+          job.error = data.error;
+          worker.kill();
+        }
+      });
+      worker.once('exit', (code) => {
+        this.processes.delete(job.id);
+        if (job.status === 'running') reject(new Error(stderr || '渲染进程退出 (' + code + ')'));
+        else resolve();
+      });
+      try {
+        worker.postMessage(payload);
+      } catch (err) {
+        stderr = err instanceof Error ? err.message : String(err);
+        worker.kill();
+      }
+    });
+  }
+
   async shutdownWorkers() {
+    this.shuttingDown = true;
+    this.renderQueue.clear();
     this.capture?.dispose();
     for (const [id, worker] of this.processes.entries()) {
       const job = this.lookup(id);
@@ -469,21 +556,35 @@ export class JobService {
     this.processes.clear();
   }
 
+  private async cleanupCancelledRender(job: Job) {
+    if (job.status !== 'cancelled' || !job.output) return;
+    await rm(job.output + '.rendering.mp4', { force: true }).catch(() => {});
+    await rm(job.output + '.rendering.png', { force: true }).catch(() => {});
+  }
+
   async cancel(id: string) {
     const job = this.lookup(id);
-    if (!job || job.status !== 'running') return;
+    if (!job) return;
+    if (job.type === 'export' && job.status === 'queued') {
+      this.renderQueue.delete(job);
+      job.status = 'cancelled';
+      job.stage = '已取消排队';
+      if (!this.internalJobs.has(id)) await this.persist();
+      return;
+    }
+    if (job.status !== 'running') return;
     const isInternal = this.internalJobs.has(id);
     job.status = 'cancelled';
     job.stage = job.remote || job.stage === '正在提交云端任务' ? '已停止等待，云端可能继续执行' : '已取消';
     this.controllers.get(id)?.abort(new Error('已停止等待'));
     const worker = this.processes.get(id);
     worker?.postMessage({ type: 'cancel' });
-    setTimeout(() => worker?.kill(), 1500);
-    this.processes.delete(id);
-    if (job.output) {
-      await rm(job.output + '.rendering.mp4', { force: true }).catch(() => {});
-      await rm(job.output + '.rendering.png', { force: true }).catch(() => {});
-    }
+    if (worker)
+      setTimeout(() => {
+        if (this.processes.has(id)) worker.kill();
+      }, 1500);
+    // A live worker may still be writing. Clean up on exit before admitting the next render.
+    if (!worker) await this.cleanupCancelledRender(job);
     if (!isInternal) await this.persist();
   }
 }

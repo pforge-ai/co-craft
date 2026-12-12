@@ -27,6 +27,8 @@ import {
   modelUses,
   adapters,
   providerPresets,
+  isMagi,
+  isHappyWan,
   compatibleAdapters,
   providerModelSuites,
   suggestedModelsFor,
@@ -449,8 +451,9 @@ export function SettingsDialog({
       setInfo('先添加一个提供商连接，再添加它提供的模型。');
       return;
     }
-    const inferred = id
-      ? inferModelFromId(id, p.protocol)
+    const videoService = p.protocol === 'happywan' || p.protocol === 'sandai';
+    const inferred = id || videoService
+      ? inferModelFromId(id || providerModelSuites[p.protocol]!.models[0].modelId, p.protocol)
       : { name: '新模型', modelId: '', capabilities: ['agent'] as ModelUse[], adapter: 'chat' as const, parameters: {} };
     const m: ModelDefinition = {
       id: uid('model'),
@@ -514,7 +517,7 @@ export function SettingsDialog({
     setError('');
     setInfo(
       added > 0
-        ? `已为「${p.name}」填入 ${added} 个全模态模型并关联默认用途；填写 API Key 后保存即可使用。`
+        ? `已为「${p.name}」填入 ${added} 个模型并关联默认用途；填写 API Key 后保存即可使用。`
         : `「${p.name}」推荐模型套件已存在并完成默认用途校验。`,
     );
   };
@@ -657,7 +660,7 @@ export function SettingsDialog({
                   {
                     general: '让工作台适合你的创作方式。',
                     appearance: '清晰的层次，舒适的阅读，恰到好处的质感。',
-                    quickstart: '选一家主力厂商、填一个 API Key，1 分钟自动配齐模型与用途路由并实测连通。',
+                    quickstart: '按用途添加服务，保存推荐模型并选择是否设为默认。',
                     providers: '管理服务连接与凭据。一个连接可以提供多个模型。',
                     models: '登记模型与能力，选择对应接口。模型可以承担多个用途。',
                     defaults: '为不同工作选择合适的模型，项目可以覆盖全局设置。',
@@ -1011,6 +1014,8 @@ export function SettingsDialog({
                       >
                         <option value="openai">OpenAI 兼容</option>
                         <option value="dashscope">阿里百炼 / 千问 (DashScope)</option>
+                        <option value="sandai">Sand AI · Magi</option>
+                        <option value="happywan">阿里百炼 · HappyWan</option>
                         <option value="ark">火山方舟 (Seedream / Seedance)</option>
                         <option value="minimax">MiniMax 开放平台 (海螺 / H3 / Speech)</option>
                         <option value="anthropic">Anthropic</option>
@@ -1018,10 +1023,10 @@ export function SettingsDialog({
                       </select>
                     </label>
                     <label className="field full">
-                      <span>接口地址</span>
+                      <span>接口地址{provider.protocol === 'happywan' && '（可在快速配置中用业务空间 ID 生成）'}</span>
                       <input
                         aria-label="提供商接口地址"
-                        placeholder="https://api.example.com/v1"
+                        placeholder={provider.protocol === 'happywan' ? 'https://空间ID.cn-beijing.maas.aliyuncs.com/api/v1' : 'https://api.example.com/v1'}
                         value={provider.baseUrl}
                         onChange={(e) => updateProvider({ baseUrl: e.target.value })}
                       />
@@ -1049,9 +1054,9 @@ export function SettingsDialog({
                     此连接无需密钥（例如本地模型）
                   </label>
                   <div className="editor-actions">
-                    <button className="button" disabled={checking || !provider.baseUrl} onClick={() => void discover(provider)}>
-                      {checking ? <Spinner /> : <RefreshCw size={14} />}检测连接 / 获取模型
-                    </button>
+                    {provider.protocol !== 'happywan' && <button className="button" disabled={checking || !provider.baseUrl} onClick={() => void discover(provider)}>
+                      {checking ? <Spinner /> : <RefreshCw size={14} />}{provider.protocol === 'sandai' ? '验证组织密钥' : '检测连接 / 获取模型'}
+                    </button>}
                     {providerModelSuites[provider.protocol] && (
                       <button
                         type="button"
@@ -1403,7 +1408,7 @@ export function SettingsDialog({
                           }
                         >
                           <option value="">模型默认</option>
-                          {(model.adapter === 'dashscope-video'
+                          {(isMagi(model.modelId) ? ['1080p'] : model.adapter === 'dashscope-video'
                             ? ['480P', '720P', '1080P']
                             : model.adapter === 'minimax-video'
                               ? ['720P', '768P', '1080P', '2K']
@@ -1435,7 +1440,7 @@ export function SettingsDialog({
                   )}
                   {(model.capabilities.includes('image') || model.capabilities.includes('video')) && (
                     <div className="settings-fields">
-                      {model.adapter !== 'ark-video' && model.adapter !== 'minimax-video' && (
+                      {!isHappyWan(model.modelId) && model.adapter !== 'ark-video' && model.adapter !== 'minimax-video' && (
                         <label className="field">
                           <span>默认画面尺寸</span>
                           <input

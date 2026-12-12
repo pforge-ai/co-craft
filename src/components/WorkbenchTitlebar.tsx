@@ -170,7 +170,7 @@ export function WorkbenchTitlebar({
           )}
         </div>
 
-        <span className="titlebar-slash">/</span>
+
 
         <div className="branch-bar compact">
           <GitBranch size={11} />
@@ -181,7 +181,6 @@ export function WorkbenchTitlebar({
           >
             {project.sequences.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.isMainBranch ? '主干 · ' : '分支 · '}
                 {s.name}
               </option>
             ))}
@@ -200,7 +199,7 @@ export function WorkbenchTitlebar({
                 setShowStageFork((v) => !v);
               }}
             >
-              + 派生
+              + 试剪
             </button>
             {showStageFork && (
               <form
@@ -284,7 +283,7 @@ export function WorkbenchTitlebar({
         </div>
 
         <button className="version-chip-btn" onClick={onOpenVersions} title="版本历史与历史派生">
-          v{project.revision}
+          {project.revision ? 'v' + project.revision : '历史'}
         </button>
 
         {offlineCount > 0 && (

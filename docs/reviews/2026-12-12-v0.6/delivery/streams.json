@@ -1,0 +1,158 @@
+{
+  "app": "CoCraft 0.6.0 arm64",
+  "date": "2026-12-12",
+  "cutsAtFrames": [
+    3,
+    6,
+    9
+  ],
+  "frameNumbers": "zero-based within each 2s segment",
+  "cutsByFps": {
+    "24": {
+      "firstBlueFrame": {
+        "0.25": {
+          "reference": 24,
+          "afterCuts": 24
+        },
+        "0.5": {
+          "reference": 24,
+          "afterCuts": 24
+        },
+        "1.5": {
+          "reference": 24,
+          "afterCuts": 24
+        }
+      },
+      "frames": 288,
+      "sha256": "0ca5cbe4825f3e3973440af466f2c0bc90d007c73fc9800095df4c2c13716f7b"
+    },
+    "25": {
+      "firstBlueFrame": {
+        "0.25": {
+          "reference": 24,
+          "afterCuts": 24
+        },
+        "0.5": {
+          "reference": 24,
+          "afterCuts": 24
+        },
+        "1.5": {
+          "reference": 25,
+          "afterCuts": 25
+        }
+      },
+      "frames": 300,
+      "sha256": "aad055b7f331b44a1ce9bea69098f13db69705b442f195deda05771c4c4e24a6"
+    },
+    "30": {
+      "firstBlueFrame": {
+        "0.25": {
+          "reference": 28,
+          "afterCuts": 28
+        },
+        "0.5": {
+          "reference": 30,
+          "afterCuts": 30
+        },
+        "1.5": {
+          "reference": 30,
+          "afterCuts": 30
+        }
+      },
+      "frames": 360,
+      "sha256": "4fcfea2e771f0764002cd8afeafcfd8218abea94936e8c680b289279f85b027b"
+    },
+    "50": {
+      "firstBlueFrame": {
+        "0.25": {
+          "reference": 48,
+          "afterCuts": 48
+        },
+        "0.5": {
+          "reference": 50,
+          "afterCuts": 50
+        },
+        "1.5": {
+          "reference": 50,
+          "afterCuts": 50
+        }
+      },
+      "frames": 600,
+      "sha256": "ad47b6e3fda9335aa39056311dfcc1ddecccd2240d1765c5ed2658016920ffe7"
+    },
+    "60": {
+      "firstBlueFrame": {
+        "0.25": {
+          "reference": 60,
+          "afterCuts": 60
+        },
+        "0.5": {
+          "reference": 60,
+          "afterCuts": 60
+        },
+        "1.5": {
+          "reference": 60,
+          "afterCuts": 60
+        }
+      },
+      "frames": 720,
+      "sha256": "ac29b417d3e685f9bf6c8ef6c742048a5ca12015f7e9cae529f11bf4a44aa12c"
+    }
+  },
+  "checks": {
+    "allFrameColors": 2268,
+    "toneWindows250ms": 60,
+    "levelWindows15msCompared": 45,
+    "relativeRmsTolerance": 0.08
+  },
+  "examples": {
+    "phase-25.mp4": {
+      "sha256": "94a47fed17fc9d3bbc6eaa80503c89fe05ac4ebda484c38861134b94fa44005b",
+      "programs": [],
+      "stream_groups": [],
+      "streams": [
+        {
+          "codec_name": "h264",
+          "width": 960,
+          "height": 540,
+          "avg_frame_rate": "25/1",
+          "duration": "20.000000",
+          "nb_frames": "500",
+          "side_data_list": [
+            {}
+          ]
+        },
+        {
+          "codec_name": "aac",
+          "avg_frame_rate": "0/0",
+          "duration": "20.011000",
+          "nb_frames": "940"
+        }
+      ]
+    },
+    "cuts-30.mp4": {
+      "sha256": "4fcfea2e771f0764002cd8afeafcfd8218abea94936e8c680b289279f85b027b",
+      "programs": [],
+      "stream_groups": [],
+      "streams": [
+        {
+          "codec_name": "h264",
+          "width": 480,
+          "height": 270,
+          "avg_frame_rate": "30/1",
+          "duration": "12.000000",
+          "nb_frames": "360",
+          "side_data_list": [
+            {}
+          ]
+        },
+        {
+          "codec_name": "aac",
+          "avg_frame_rate": "0/0",
+          "duration": "12.011000",
+          "nb_frames": "565"
+        }
+      ]
+    }
+  }
+}

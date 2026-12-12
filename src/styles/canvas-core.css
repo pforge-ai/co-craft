@@ -379,7 +379,10 @@
   stroke-opacity: 0.78;
   stroke-width: 1.45;
   stroke-dasharray: 5 4;
-  animation: ccWireFlow 1.2s linear infinite;
+}
+/* Keep selection legible after a single cue. A looping SVG dash repaints the entire wire layer. */
+.cc-wire-path.active {
+  animation: ccWireFlow 420ms ease-out 1;
 }
 .cc-wire-path.lineage:not(.highlighted):not(.active) {
   stroke-dasharray: 4 4;

@@ -337,6 +337,7 @@ export const CanvasWiresSvg = React.memo(function CanvasWiresSvg({
 
 export const CanvasWirePillsSvg = React.memo(function CanvasWirePillsSvg({
   wires,
+  selectedNodeKey,
   hoveredNodeKey,
   wireDrag,
   wireMode = 'focus',
@@ -353,10 +354,14 @@ export const CanvasWirePillsSvg = React.memo(function CanvasWirePillsSvg({
   tracedWireKeys?: ReadonlySet<string> | null;
   project: Project;
   sequence: Sequence;
+  selectedNodeKey: string | null;
   upstreamEntities: VaultItem[];
   onEdit: (name: string, ops: EditOperation[]) => Promise<void> | void;
 }) {
+  const scripts = new Set(upstreamEntities.filter(e => e.entityKind === 'text').map(e => e.id));
   const interactiveWires = wires.filter((w) => {
+    if (!tracedWireKeys && w.kind === 'binding' && scripts.has(w.entityId) &&
+        w.toKey !== hoveredNodeKey && w.toKey !== selectedNodeKey) return false;
     if (w.kind === 'ghost-generation' || w.kind === 'sequence-flow') return false;
     if (tracedWireKeys) return tracedWireKeys.has(w.key);
     if (wireMode === 'hidden') return false;

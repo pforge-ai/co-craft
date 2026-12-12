@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ProviderConnection } from '../../src/core/types';
+import { readVideoUsage } from '../../src/core/videoDelivery';
+import { isHappyWan, parseHappyWanEndpoint } from '../../src/core/models';
 import { translatePromptForProvider } from '../../src/core/promptRefs';
 import {
   dashscopeSizeFormat,
@@ -30,7 +32,7 @@ const DASHSCOPE_STATUS_MAP: Record<string, VideoPollResult['status']> = {
 const POLL_TIMEOUT_MS = 15 * 60 * 1000;
 
 export function isDashscopeMediaArrayVideo(modelId: string): boolean {
-  return /^(wan3\.0|wan2\.7|happyhorse|kling\/)/i.test(modelId.trim());
+  return isHappyWan(modelId) || /^(wan3\.0|wan2\.7|happyhorse|kling\/)/i.test(modelId.trim());
 }
 
 export function isDashscopeAnimateVideo(modelId: string): boolean {
@@ -413,6 +415,8 @@ export const dashscopeDriver: MediaProviderDriver = {
     let usesOssResolve = false;
 
     if (isDashscopeMediaArrayVideo(modelId)) {
+      const happyWan = isHappyWan(lowerId);
+      const uploadSignal = req.prepareSignal ?? signal;
       const isR2V = /-r2v/i.test(lowerId);
       const isWan3 = /^wan3\.0/i.test(lowerId);
       const isKling = /^kling\//i.test(lowerId);
@@ -431,8 +435,26 @@ export const dashscopeDriver: MediaProviderDriver = {
         for (const ref of references) media.push({ type: 'reference_image', url: ref.dataUri });
       }
 
-      if (hasMediaRefs) {
+      const region = happyWan ? parseHappyWanEndpoint(provider.baseUrl)?.region : undefined;
+      if (region && !['cn-beijing', 'ap-southeast-1'].includes(region) && hasMediaRefs) {
+        await http.onStage('正在准备参考视频与音频');
+        for (const video of referenceVideos) {
+          const url = await http.uploadTempMediaUrl?.(video, uploadSignal);
+          if (!url) throw new Error('此地域的参考视频需 HTTPS 直链，请在「素材与存储」配置临时存储');
+          media.push({ type: 'reference_video', url });
+        }
+        for (const audio of referenceAudios) {
+          const inline = await http.prepareInlineMedia(audio, 15_000_000, uploadSignal);
+          media.push({ type: 'reference_audio', url: inline.dataUri });
+        }
+      } else if (hasMediaRefs) {
         await http.onStage('正在上传多模态参考素材至百炼临时存储');
+        // The temporary upload policy service uses the regional DashScope domain.
+        // Task submission and polling must stay on the workspace endpoint.
+        const uploadProvider = region
+          ? { ...provider, baseUrl: region === 'cn-beijing'
+              ? 'https://dashscope.aliyuncs.com/api/v1' : 'https://dashscope-intl.aliyuncs.com/api/v1' }
+          : provider;
         for (let i = 0; i < referenceVideos.length; i++) {
           const vid = referenceVideos[i];
           const vidBytes = await readFile(vid.filePath);
@@ -442,7 +464,7 @@ export const dashscopeDriver: MediaProviderDriver = {
               ? '.webm'
               : '.mp4';
           const videoOss = await uploadDashscopeTempOss(
-            provider,
+            uploadProvider,
             modelId,
             {
               bytes: vidBytes,
@@ -450,7 +472,7 @@ export const dashscopeDriver: MediaProviderDriver = {
               mime: vid.mime || 'video/mp4',
             },
             http,
-            signal,
+            uploadSignal,
           );
           media.push({ type: 'reference_video', url: videoOss });
           usesOssResolve = true;
@@ -464,7 +486,7 @@ export const dashscopeDriver: MediaProviderDriver = {
               ? '.m4a'
               : '.wav';
           const audioOss = await uploadDashscopeTempOss(
-            provider,
+            uploadProvider,
             modelId,
             {
               bytes: audBytes,
@@ -472,7 +494,7 @@ export const dashscopeDriver: MediaProviderDriver = {
               mime: aud.mime || 'audio/wav',
             },
             http,
-            signal,
+            uploadSignal,
           );
           media.push({ type: 'reference_audio', url: audioOss });
           usesOssResolve = true;
@@ -489,7 +511,9 @@ export const dashscopeDriver: MediaProviderDriver = {
         (params.ratio ? String(params.ratio) : undefined);
 
       const paramBag: Record<string, unknown> = {
-        ...pickParams(params, ['seed', 'watermark', 'prompt_extend']),
+        ...(happyWan
+          ? { ...pickParams(params, ['watermark']), reference_task_type: hasMediaRefs || references.length > 1 ? 'reference' : 'auto' }
+          : pickParams(params, ['seed', 'watermark', 'prompt_extend'])),
         ...(resolution && !isKling ? { resolution } : {}),
         ...(duration ? { duration: Number(duration) } : {}),
         ...(audio !== undefined ? { audio: Boolean(audio) } : {}),
@@ -512,7 +536,7 @@ export const dashscopeDriver: MediaProviderDriver = {
         model: modelId,
         input: {
           prompt: effectivePrompt,
-          ...(params.negative_prompt ? { negative_prompt: params.negative_prompt } : {}),
+          ...(!happyWan && params.negative_prompt ? { negative_prompt: params.negative_prompt } : {}),
           ...(media.length ? { media } : {}),
         },
         parameters: paramBag,
@@ -560,6 +584,7 @@ export const dashscopeDriver: MediaProviderDriver = {
       'X-DashScope-Async': 'enable',
       ...(usesOssResolve ? { 'X-DashScope-OssResourceResolve': 'enable' } : {}),
     };
+    req.prepareSignal?.throwIfAborted();
     const data = await http.json(provider, 'services/aigc/video-generation/video-synthesis', payload, {
       signal,
       baseKind: 'native',
@@ -586,7 +611,7 @@ export const dashscopeDriver: MediaProviderDriver = {
         data.output?.video_url ||
         data.output?.results?.video_url ||
         data.output?.results?.[0]?.url;
-      return { status, videoUrl };
+      return { status, videoUrl, videoUsage: readVideoUsage(data.usage) };
     }
     if (status === 'failed' || status === 'canceled' || status === 'expired') {
       return { status, errorMessage: data.output?.message || data.message || `云任务已终止（${status}）` };

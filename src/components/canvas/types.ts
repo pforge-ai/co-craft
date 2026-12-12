@@ -10,6 +10,10 @@ import type { CompositeShot } from '../../core/storyboard';
 import type { CanvasPt } from '../CanvasWiresLayer';
 
 export interface CanvasGenerationOptions {
+  aspectRatio?: string;
+  resolution?: string;
+  seconds?: number;
+  generateAudio?: boolean;
   use: 'image' | 'video' | 'speech' | 'transcription';
   prompt?: string;
   modelId?: string;
@@ -74,7 +78,7 @@ export function resolveShotGenContextFull(
     const anchorDesc = [ent.textContent, ent.promptAnchor, vr?.promptDelta].filter(Boolean).join('；');
     if (ent.entityKind !== 'text') {
       subjectPhrases.push(`@${ent.name}${vr ? `:${vr.name}` : ''}（${anchorDesc || ent.name}）`);
-    } else if (anchorDesc) {
+    } else if (anchorDesc && !shot.anchorClip.shotNotes && !anchorDesc.includes('\n')) {
       subjectPhrases.push(anchorDesc);
     }
     const candidateRef = vr?.assetId || ent.assetId;
@@ -91,9 +95,11 @@ export function resolveShotGenContextFull(
     refAssetIds.push(anchorAsset.id);
   }
 
-  const baseText = shot.scriptText || String(shot.anchorClip.props.text || shot.anchorClip.name || '');
+  const notes = shot.anchorClip.shotNotes?.trim();
+  const baseText = notes && notes.includes(shot.scriptText) ? notes :
+    shot.scriptText || String(shot.anchorClip.props.text || shot.anchorClip.name || '');
   return {
-    prompt: [baseText, ...subjectPhrases].filter(Boolean).join('，'),
+    prompt: Array.from(new Set([baseText, ...subjectPhrases].filter(Boolean))).join('，'),
     refAssetId: refAssetIds[0],
     refAssetIds,
     sourceNodeKeys: Array.from(new Set(sourceNodeKeys)),

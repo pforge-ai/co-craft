@@ -548,6 +548,7 @@ export function scriptOutlineToShotOperations(
     ? Math.max(...nonAudioClips.map((c) => c.start + c.duration))
     : 0;
 
+  const groupId = uid('outline');
   const existingShotCount = sequence.clips.filter((c) => c.track === 'visual').length;
   const ops: EditOperation[] = [];
   parsed.forEach((item, idx) => {
@@ -576,6 +577,7 @@ export function scriptOutlineToShotOperations(
       name: `镜头 ${String(shotNum).padStart(2, '0')} · ${(item.speakerName ? `${item.speakerName}：` : '') + line.slice(0, 12)}`,
       duration: dur,
       shotNotes: item.raw,
+      ...(sourceBinding && { scriptSource: { entityId: sourceBinding.entityId, groupId, line: idx, original: line, speakerId: item.entity?.id, sourceLine: item.raw } }),
       ...(bindings.length ? { subjectIds, subjectBindings: bindings } : {}),
       props: {
         text: `镜头 ${String(shotNum).padStart(2, '0')}`,
@@ -609,6 +611,98 @@ export function scriptOutlineToShotOperations(
     cursor += dur;
   });
   return ops;
+}
+
+// Keep shot IDs, takes, source trims, layout and timing. Never guess which edited
+// captions should be deleted or merged when the story structure has changed.
+export function planScriptRefresh(sequence: Sequence, source: VaultItem, entities: readonly VaultItem[]) {
+  const lines = parseSpeakerDialogueLines(source.textContent || '', entities);
+  const existing = computeCompositeShots(sequence).filter(
+    ({ anchorClip: c }) =>
+      c.scriptSource?.entityId === source.id ||
+      (!c.scriptSource && c.shotNotes && c.subjectBindings?.some((b) => b.entityId === source.id)),
+  );
+  const group = existing.at(-1)?.anchorClip.scriptSource?.groupId;
+  const targets = existing
+    .filter((s) => s.anchorClip.scriptSource?.groupId === group)
+    .sort(
+      (a, b) => (a.anchorClip.scriptSource?.line ?? a.start) - (b.anchorClip.scriptSource?.line ?? b.start),
+    );
+  const changes: { label: string; before: string; after: string }[] = [];
+  const operations: EditOperation[] = [];
+  let blocked = '';
+  const groupId = group ?? uid('outline');
+  if (targets.length !== lines.length) blocked = '行数已变化。为保留已剪镜头，请调整行数，或追加一组新镜头。';
+  else
+    for (const [i, shot] of targets.entries()) {
+      const clip = shot.anchorClip;
+      const item = lines[i];
+      const cap = shot.captionClips[0];
+      const old = clip.scriptSource;
+      const label = '镜头 ' + shot.index;
+      if (old && old.line !== i) {
+        blocked = '原镜头已拆分或删除，请核对后再更新。';
+        break;
+      }
+      if (old?.sourceLine === item.raw || (clip.shotNotes === item.raw && old?.original === item.text))
+        continue;
+      if (old?.sourceLine && old.sourceLine !== clip.shotNotes && item.raw !== clip.shotNotes) {
+        blocked = label + ' 的分镜说明已单独修改，请先核对。';
+        break;
+      }
+      if (shot.locked || shot.captionClips.length !== 1 || (old && cap.props.text !== old.original)) {
+        blocked = label + ' 已锁定或字幕经过独立编辑。请先核对，已有字幕将保留。';
+        break;
+      }
+      if (clip.shotNotes === item.raw && cap.props.text === item.text) continue;
+      changes.push({ label, before: clip.shotNotes || String(cap.props.text || ''), after: item.raw });
+      const bindings = (clip.subjectBindings || [])
+        .filter((b) => !old?.speakerId || b.entityId !== old.speakerId || b.entityId === item.entity?.id)
+        .map((b) => (b.entityId === source.id ? { ...b, pinnedVersion: source.version } : b));
+      if (item.entity && !bindings.some((b) => b.entityId === item.entity!.id)) {
+        bindings.push({
+          entityId: item.entity.id,
+          pinnedVersion: item.entity.version,
+          variantId: item.entity.defaultVariantId,
+        });
+      }
+      operations.push(
+        {
+          type: 'updateClip',
+          sequenceId: sequence.id,
+          clipId: clip.id,
+          changes: {
+            shotNotes: item.raw,
+            subjectBindings: bindings,
+            subjectIds: bindings.map((b) => b.entityId),
+            scriptSource: {
+              entityId: source.id,
+              groupId,
+              line: i,
+              original: item.text,
+              speakerId: item.entity?.id,
+              sourceLine: item.raw,
+            },
+            ...(/^镜头 \d+ · /.test(clip.name) && {
+              name: clip.name.split(' · ')[0] + ' · ' + item.raw.slice(0, 12),
+            }),
+          },
+        },
+        {
+          type: 'updateClip',
+          sequenceId: sequence.id,
+          clipId: cap.id,
+          changes: { name: item.text.slice(0, 20), props: { text: item.text } },
+        },
+      );
+    }
+  return {
+    count: targets.length,
+    incoming: lines.length,
+    changes,
+    blocked,
+    operations: blocked ? [] : operations,
+  };
 }
 
 /**

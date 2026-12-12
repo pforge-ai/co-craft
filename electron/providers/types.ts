@@ -76,6 +76,8 @@ export interface ImageDriverResult {
 }
 
 export interface VideoDriverRequest {
+  /** Cancellable upload phase. Once sent, the creation POST must still obtain a receipt. */
+  prepareSignal?: AbortSignal;
   provider: ProviderConnection;
   model: ModelDefinition;
   prompt: string;
@@ -103,6 +105,7 @@ export interface VideoSubmitResult {
 }
 
 export interface VideoPollResult {
+  videoUsage?: { input: number; output: number; resolution?: string };
   status: 'pending' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'expired';
   progress?: number;
   videoUrl?: string;

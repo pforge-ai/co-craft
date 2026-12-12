@@ -1,0 +1,15 @@
+detached.mp4
+stream|codec_name=h264|width=960|height=540|duration=3.000000|nb_frames=90|
+stream|codec_name=aac|duration=3.008000|nb_frames=143
+film-30s.mp4
+stream|codec_name=h264|width=960|height=540|duration=30.000000|nb_frames=900|
+stream|codec_name=aac|duration=30.016000|nb_frames=1409
+freeze.mp4
+stream|codec_name=h264|width=960|height=540|duration=8.000000|nb_frames=240|
+stream|codec_name=aac|duration=8.000000|nb_frames=377
+range.mp4
+stream|codec_name=h264|width=1920|height=1080|duration=2.000000|nb_frames=60|
+stream|codec_name=aac|duration=2.005000|nb_frames=96
+split.mp4
+stream|codec_name=h264|width=960|height=540|duration=3.000000|nb_frames=90|
+stream|codec_name=aac|duration=3.008000|nb_frames=143

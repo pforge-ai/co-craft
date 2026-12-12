@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { AudioLines, Captions, Eye, ImagePlus, Video, ArrowUpRight, SlidersHorizontal, X } from 'lucide-react';
 import type { Asset, GenerationCanvasMeta, GenerationTarget, Job, ModelUse, Project, Settings } from '../core/types';
-import { modelInputCapabilities, recommendModelForInputs } from '../core/models';
+import { validateVideoReferences, modelInputCapabilities, recommendModelForInputs } from '../core/models';
+import {matchReferenceSeconds} from '../core/videoDelivery';
 import { buildIndexedPromptRefs, is3DPrevisAsset } from '../core/promptRefs';
 import { PromptMentionBox } from './PromptMentionBox';
+import { VideoPlan, videoInputProblem } from './VideoPlan';
 import { Modal, Spinner } from './ui';
 
 type Use = Exclude<ModelUse, 'agent'>;
@@ -165,13 +167,20 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
   const transparentChecked =
     draft.background === 'transparent' || (draft.background === undefined && model?.parameters.background === 'transparent');
 
-  const canStart = connected && (isAnalysis ? !!assetId : !!draft.prompt?.trim());
+  const targetClip = project.sequences.find(s=>s.id===draft.target?.sequenceId)?.clips.find(c=>c.id===draft.target?.clipId);
+  const bound = (project.vault || []).filter(v=>targetClip?.subjectBindings?.some(b=>b.entityId===v.id));
+  const script = bound.find(v=>v.entityKind==='text')?.textContent;
+  const videoProblem = draft.use === 'video' ? videoInputProblem(settings,project,model,draft.referenceVideoAssetIds||[],draft.referenceAudioAssetIds||[],draft):undefined;
+  const canStart = connected && !videoProblem && (isAnalysis ? !!assetId : !!draft.prompt?.trim());
 
   const start = async () => {
     if (busy || !canStart || !model) return;
     setBusy(true);
     setError('');
     try {
+      if (draft.use === 'video') {
+        validateVideoReferences(model, refs.length, refVideos.length, refAudios.length, Boolean(draft.lastFrameAssetId));
+      }
       const effectiveRefs = caps.maxReferences > 0 ? refs.slice(0, caps.maxReferences) : [];
       const effectiveRefVideos =
         draft.use === 'video' && (caps.maxReferenceVideos ?? 0) > 0
@@ -303,6 +312,9 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
               onChange={(e) =>
                 update({
                   modelId: e.target.value || undefined,
+                  seconds: draft.use==='video' && refVideos.length===1 ?
+                    matchReferenceSeconds(models.find(m=>m.id===e.target.value)||defaultModel,
+                      videoAssets.filter(a=>a.id===refVideos[0] && is3DPrevisAsset(a))) : undefined,
                   resolution: undefined,
                   aspectRatio: undefined,
                   generateAudio: undefined,
@@ -319,6 +331,27 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
             </select>
           </label>
 
+          {draft.use === 'video' && model && <VideoPlan
+            settings={settings} project={project} model={model} values={draft}
+            problem={videoProblem} onSeconds={seconds=>update({seconds})}
+            images={refs} videos={refVideos} audios={refAudios} last={lastFrameId}
+            onPlan={(plan,intent) => {
+              if(intent==='首尾帧' && refs.length===2 && !lastFrameId){
+                update({...plan,referenceAssetId:refs[0],referenceAssetIds:[refs[0]],lastFrameAssetId:refs[1]});
+              } else update(plan);
+            }}
+          />}
+          {targetClip && (draft.use==='video' || draft.use==='image') && (
+            <details className="creator-context">
+              <summary>核对本镜内容与参考素材</summary>
+              <p>镜头　{targetClip.shotNotes || targetClip.name}</p>
+              <p>角色与设定　{bound.filter(v=>v.entityKind!=='text' && v.role!=='visual-style').map(v=>v.name).join('、') || '未绑定'}</p>
+              <p>风格　{bound.filter(v=>v.role==='visual-style').map(v=>v.name).join('、') || '按提示词'}</p>
+              <p>参考素材　{[...refs,...refVideos,...refAudios,lastFrameId].filter(Boolean).map(id=>project.assets.find(a=>a.id===id)?.name).join('、') || '无'}</p>
+              {script && <button type="button" className="button tiny" disabled={draft.prompt?.includes(script)}
+                onClick={()=>update({prompt:[draft.prompt,script].filter(Boolean).join('\n\n')})}>将完整文稿加入提示词</button>}
+            </details>
+          )}
           {caps.hint && !isAnalysis && <p className="generation-model-hint">{caps.hint}</p>}
 
           {isAnalysis && (
@@ -474,8 +507,8 @@ export function GenerationDialog({ project, settings, initial, onClose, onConfig
                       max={caps.durationRange?.[1] || 30}
                       step={1}
                       aria-label="视频时长"
-                      value={draft.seconds ?? ''}
-                      placeholder={String(model?.parameters.seconds || model?.parameters.duration || '模型默认')}
+                      value={draft.seconds === -1 ? '' : draft.seconds ?? ''}
+                      placeholder={draft.seconds === -1 ? '智能时长' : String(model?.parameters.seconds || model?.parameters.duration || '模型默认')}
                       onChange={(e) => update({ seconds: Number(e.target.value) || undefined })}
                     />
                   </label>

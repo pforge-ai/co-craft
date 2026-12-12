@@ -213,7 +213,19 @@ export interface AssetQualityScore {
   evaluatedAt: string;
 }
 
+export interface VideoDelivery {
+  modelId: string;
+  input: number;
+  output: number;
+  elapsedSeconds: number;
+  resolution?: string;
+  reported: boolean;
+  estimate?: string;
+  priceDate?: string;
+}
+
 export interface Asset {
+  videoDelivery?: VideoDelivery;
   id: string;
   name: string;
   kind: 'video' | 'image' | 'audio' | 'model-3d';
@@ -355,6 +367,7 @@ export interface ClipTake {
   id: string;
   label: string;
   kind: ClipKind;
+  /** Source position in sequence-frame units. Media trims may fall between frames. */
   sourceIn: number;
   assetId?: string;
   componentId?: string;
@@ -478,6 +491,8 @@ export interface ClipKeyframe {
   frame: number;
   value: number;
   easing?: KeyframeEasing;
+  /** Subinterval of the original easing curve retained after a split. */
+  easingRange?: [number,number];
   /** Optional custom cubic-bezier control points [x1, y1, x2, y2] when easing === 'bezier' */
   bezier?: [number, number, number, number];
 }
@@ -498,6 +513,8 @@ export interface TimelineTrackDef {
 export type ClipKeyframes = Partial<Record<KeyframeProperty, ClipKeyframe[]>>;
 
 export interface Clip {
+  /** Immediate source ID for branch comparisons. Never used as an edit target. */
+  parentClipId?: string;
   id: string;
   name: string;
   kind: ClipKind;
@@ -508,6 +525,7 @@ export interface Clip {
   layer?: number;
   start: number;
   duration: number;
+  /** Source position in sequence-frame units. Media trims may fall between frames. */
   sourceIn: number;
   assetId?: string;
   componentId?: string;
@@ -524,6 +542,8 @@ export interface Clip {
   subjectIds?: string[];
   subjectBindings?: ShotBinding[];
   shotNotes?: string;
+  /** Stable association with the imported script. An explicit append creates a separate group. */
+  scriptSource?: { entityId: string; groupId: string; line: number; original: string; speakerId?: string; sourceLine?: string };
   props: {
     text?: string;
     subtitle?: string;
@@ -785,6 +805,7 @@ export interface Job {
   progress: number;
   stage: string;
   output?: string;
+  exportLabel?: string;
   error?: string;
   createdAt: string;
   revision?: number;
@@ -804,6 +825,7 @@ export interface Job {
     adapter: ModelAdapter;
     modelId: string;
     providerId: string;
+    videoUsage?: { input: number; output: number; resolution?: string };
     prompt: string;
     status?: string;
     apiVersion?: string;
@@ -832,7 +854,7 @@ export type ModelAdapter =
 export interface ProviderConnection {
   id: string;
   name: string;
-  protocol: 'openai' | 'anthropic' | 'google' | 'ark' | 'dashscope' | 'minimax' | 'system';
+  protocol: 'openai' | 'anthropic' | 'google' | 'ark' | 'dashscope' | 'minimax' | 'sandai' | 'happywan' | 'system';
   baseUrl: string;
   apiKey?: string;
   hasApiKey: boolean;
@@ -1039,6 +1061,7 @@ export type EditOperation =
   | { type: 'removeCustomTag'; tagName: string }
   | {
       type: 'forkSequenceBranch';
+      preserveLocks?: boolean;
       sourceSequenceId: string;
       newSequenceId?: string;
       branchName: string;
@@ -1097,7 +1120,7 @@ export interface StockVideo {
 
 export interface DesktopAPI {
   call<T = unknown>(method: string, payload?: unknown): Promise<T>;
-  on(channel: 'project' | 'agent' | 'jobs' | 'menu' | 'settings', callback: (data: any) => void): () => void;
+  on(channel: 'project' | 'agent' | 'jobs' | 'menu' | 'settings' | 'suspend-hover', callback: (data: any) => void): () => void;
   pathsForFiles(files: File[]): string[];
 }
 

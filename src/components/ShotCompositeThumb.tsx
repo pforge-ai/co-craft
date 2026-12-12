@@ -1,3 +1,4 @@
+import { getEffectivePlaybackRate, sourceAt } from '../core/project';
 import React from 'react';
 import { Box, Code2, Film } from 'lucide-react';
 import { mediaFrameUrl, mediaUrl } from '../composition/Film';
@@ -73,7 +74,7 @@ export function ShotCompositeThumb({
           if (!asset.offline && (asset.kind === 'video' || asset.thumbnail)) {
             const sourceSampleFrame =
               asset.kind === 'video'
-                ? clip.sourceIn + Math.max(0, Math.min(clip.duration - 1, sampleFrame - clip.start))
+                ? Number(clip.props.freezeFrame ?? sourceAt(clip, Math.max(0, Math.min(clip.duration - 1, sampleFrame - clip.start))))
                 : 0;
             const thumbSrc =
               asset.kind === 'video'
@@ -90,7 +91,7 @@ export function ShotCompositeThumb({
                     objectFit: (clip.props.fit as 'cover' | 'contain') || 'cover',
                   }}
                 />
-                {hoverPlay && asset.kind === 'video' && (
+                {hoverPlay && asset.kind === 'video' && clip.props.freezeFrame === undefined && (
                   <video
                     className="scs-hover-video"
                     src={mediaUrl(previewOrigin, asset.id)}
@@ -98,7 +99,14 @@ export function ShotCompositeThumb({
                     autoPlay
                     loop
                     playsInline
+                    onTimeUpdate={({ currentTarget: video }) => {
+                      const sourceTime = video.currentTime * sequence.fps;
+                      if (sourceTime < clip.sourceIn - 1 || sourceTime >= sourceAt(clip, clip.duration)) {
+                        video.currentTime = clip.sourceIn / sequence.fps;
+                      }
+                    }}
                     onLoadedMetadata={(ev) => {
+                      ev.currentTarget.playbackRate = getEffectivePlaybackRate(clip);
                       const sec = clip.sourceIn / Math.max(1, sequence.fps);
                       if (sec > 0.05 && Number.isFinite(ev.currentTarget.duration) && sec < ev.currentTarget.duration) {
                         ev.currentTarget.currentTime = sec;

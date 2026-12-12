@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createRoot } from 'react-dom/client';
 import { Player, PlayerRef } from '@remotion/player';
 import { Film, FilmProps } from './composition/Film';
-import { durationOf } from './core/project';
+import { durationOf, markedRange } from './core/project';
 
 // Private closure-scoped MessagePort transferred from the workbench.
 // Untrusted TSX code inside Film.tsx cannot access this variable or spoof workbench hotkeys.
@@ -135,7 +135,7 @@ function Preview() {
   const lastBoxesJson = useRef('');
   const pausedRef = useRef(true);
   const playbackRateRef = useRef(1);
-  const loopRangeRef = useRef<{ inFrame: number | null; outFrame: number | null; loop: boolean } | null>(null);
+
   const seqRef = useRef<FilmProps['project']['sequences'][number] | null>(null);
   const mutedRef = useRef(false);
   const scrubbingRef = useRef(false);
@@ -149,16 +149,7 @@ function Preview() {
   const getActiveLoopRange = useCallback((): { inFrame: number; outFrame: number } | null => {
     const seq = seqRef.current;
     if (!seq) return null;
-    const maxFrame = Math.max(0, durationOf(seq) - 1);
-    const explicit = loopRangeRef.current;
-    const rawIn = explicit ? explicit.inFrame : seq.inFrame ?? null;
-    const rawOut = explicit ? explicit.outFrame : seq.outFrame ?? null;
-    const loopOn = explicit ? explicit.loop : rawIn !== null || rawOut !== null;
-    if (!loopOn || (rawIn === null && rawOut === null)) return null;
-    const start = Math.max(0, Math.min(maxFrame, Math.round(rawIn ?? 0)));
-    const end = Math.max(0, Math.min(maxFrame, Math.round(rawOut ?? maxFrame)));
-    if (end <= start) return null;
-    return { inFrame: start, outFrame: end };
+    return markedRange(seq);
   }, []);
 
   useEffect(() => {
@@ -280,8 +271,8 @@ function Preview() {
           const cur = ref.current.getCurrentFrame();
           if (playbackRateRef.current > 0 && (cur < loopRange.inFrame || cur >= loopRange.outFrame)) {
             ref.current.seekTo(loopRange.inFrame);
-          } else if (playbackRateRef.current < 0 && (cur <= loopRange.inFrame || cur > loopRange.outFrame)) {
-            ref.current.seekTo(loopRange.outFrame);
+          } else if (playbackRateRef.current < 0 && (cur < loopRange.inFrame || cur >= loopRange.outFrame)) {
+            ref.current.seekTo(loopRange.outFrame - 1);
           }
         }
         ref.current?.play();
@@ -312,22 +303,6 @@ function Preview() {
             setLiveOverride(null);
             ref.current?.play();
           }
-        }
-      }
-      if (msg.type === 'setLoopRange' || msg.type === 'loopRange') {
-        const inF =
-          typeof msg.inFrame === 'number' && Number.isFinite(msg.inFrame)
-            ? Math.max(0, Math.round(msg.inFrame))
-            : null;
-        const outF =
-          typeof msg.outFrame === 'number' && Number.isFinite(msg.outFrame)
-            ? Math.max(0, Math.round(msg.outFrame))
-            : null;
-        if (msg.clear || (inF === null && outF === null && msg.loop === false)) {
-          loopRangeRef.current = null;
-        } else {
-          const loop = msg.loop !== undefined ? Boolean(msg.loop) : inF !== null || outF !== null;
-          loopRangeRef.current = { inFrame: inF, outFrame: outF, loop };
         }
       }
       if (msg.type === 'seek') {
@@ -451,9 +426,9 @@ function Preview() {
             notify('frame', { frame: loopRange.inFrame, playing: true });
             return;
           }
-          if (playbackRateRef.current < 0 && curFrame <= loopRange.inFrame) {
-            player.seekTo(loopRange.outFrame);
-            notify('frame', { frame: loopRange.outFrame, playing: true });
+          if (playbackRateRef.current < 0 && curFrame < loopRange.inFrame) {
+            player.seekTo(loopRange.outFrame - 1);
+            notify('frame', { frame: loopRange.outFrame - 1, playing: true });
             return;
           }
         }
@@ -476,7 +451,7 @@ function Preview() {
     const end = () => {
       const loopRange = getActiveLoopRange();
       if (loopRange && !scrubbingRef.current) {
-        const target = playbackRateRef.current < 0 ? loopRange.outFrame : loopRange.inFrame;
+        const target = playbackRateRef.current < 0 ? loopRange.outFrame - 1 : loopRange.inFrame;
         player.seekTo(target);
         player.play();
         notify('frame', { frame: target, playing: true });

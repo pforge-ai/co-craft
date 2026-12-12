@@ -1,0 +1,119 @@
+docs/reviews/2026-12-12-v0.6/evidence/source.mp4
+[
+  {
+    codec_name: 'h264',
+    width: 960,
+    height: 540,
+    r_frame_rate: '30/1',
+    duration: '6.000000',
+    nb_frames: '180'
+  },
+  {
+    codec_name: 'aac',
+    r_frame_rate: '0/0',
+    duration: '6.000000',
+    nb_frames: '283'
+  }
+]
+video [[0,"R",254,0,0],[60,"B",0,0,255],[120,"G",1,128,1]]
+audio 0.25s 440 440 440 445 445 440 440 440 875 880 875 880 880 880 880 880 660 660 660 660 660 660 660 660
+docs/reviews/2026-12-12-v0.6/evidence/v11.mp4
+[
+  {
+    codec_name: 'h264',
+    width: 1920,
+    height: 1080,
+    r_frame_rate: '30/1',
+    duration: '3.000000',
+    nb_frames: '90',
+    side_data_list: [ {} ]
+  },
+  {
+    codec_name: 'aac',
+    r_frame_rate: '0/0',
+    duration: '3.008000',
+    nb_frames: '143'
+  }
+]
+video [[0,"R",252,0,0],[30,"B",0,0,253],[60,"G",0,127,0]]
+audio 0.25s 575 445 435 440 880 880 880 880 660 660 660 660
+docs/reviews/2026-12-12-v0.6/evidence/v10.mp4
+[
+  {
+    codec_name: 'h264',
+    width: 1920,
+    height: 1080,
+    r_frame_rate: '30/1',
+    duration: '3.000000',
+    nb_frames: '90',
+    side_data_list: [ {} ]
+  },
+  {
+    codec_name: 'aac',
+    r_frame_rate: '0/0',
+    duration: '3.008000',
+    nb_frames: '143'
+  }
+]
+video [[0,"R",252,0,0],[45,"B",0,0,253],[75,"G",0,127,0]]
+audio 0.25s 575 445 435 440 620 440 880 880 880 880 660 660
+docs/reviews/2026-12-12-v0.6/evidence/v14.mp4
+[
+  {
+    codec_name: 'h264',
+    width: 1920,
+    height: 1080,
+    r_frame_rate: '30/1',
+    duration: '3.000000',
+    nb_frames: '90',
+    side_data_list: [ {} ]
+  },
+  {
+    codec_name: 'aac',
+    r_frame_rate: '0/0',
+    duration: '3.008000',
+    nb_frames: '143'
+  }
+]
+video [[0,"R",252,0,0],[30,"B",0,0,253],[60,"G",0,127,0]]
+audio 0.25s 650 440 440 445 445 440 440 440 875 880 875 880
+docs/reviews/2026-12-12-v0.6/evidence/v18.mp4
+[
+  {
+    codec_name: 'h264',
+    width: 1920,
+    height: 1080,
+    r_frame_rate: '30/1',
+    duration: '8.000000',
+    nb_frames: '240',
+    side_data_list: [ {} ]
+  },
+  {
+    codec_name: 'aac',
+    r_frame_rate: '0/0',
+    duration: '8.000000',
+    nb_frames: '377'
+  }
+]
+video [[0,"R",250,0,0],[120,"B",1,1,251],[180,"G",0,127,0]]
+audio 0.25s 575 440 440 445 -- -- -- -- -- -- -- -- 620 440 440 440 875 880 875 880 880 880 880 880 660 660 660 660 660 660 660 660
+docs/reviews/2026-12-12-v0.6/evidence/v4.mp4
+[
+  {
+    codec_name: 'h264',
+    width: 1920,
+    height: 1080,
+    r_frame_rate: '30/1',
+    duration: '2.033333',
+    nb_frames: '61',
+    side_data_list: [ {} ]
+  },
+  {
+    codec_name: 'aac',
+    r_frame_rate: '0/0',
+    duration: '2.048000',
+    nb_frames: '98'
+  }
+]
+video [[0,"B",0,0,253],[60,"G",0,127,0]]
+audio 0.25s 875 880 875 880 880 880 880 880

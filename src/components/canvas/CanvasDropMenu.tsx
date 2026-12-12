@@ -15,7 +15,7 @@ import {
   is3DPrevisAsset,
   suggestDirectorPromptTemplates,
 } from '../../core/promptRefs';
-import { scriptOutlineToShotOperations, type CompositeShot } from '../../core/storyboard';
+import { type CompositeShot } from '../../core/storyboard';
 import type {
   CanvasGeneratorAction,
   CanvasGeneratorInput,
@@ -59,7 +59,7 @@ interface CanvasDropMenuProps {
   onCapturePairToAiVideo?: (sourceKey: string, placement: CanvasPt) => void;
   onCaptureRefToAiImage?: (sourceKey: string, placement: CanvasPt) => void;
   onSpawnSpatialMultiCam?: (sourceKey: string) => void;
-  onEdit: (name: string, ops: EditOperation[]) => Promise<void>;
+  onBreakdown: (ent: VaultItem) => void;
 }
 
 export const CanvasDropMenu = React.memo(function CanvasDropMenu({
@@ -79,7 +79,7 @@ export const CanvasDropMenu = React.memo(function CanvasDropMenu({
   onCapturePairToAiVideo,
   onCaptureRefToAiImage,
   onSpawnSpatialMultiCam,
-  onEdit,
+  onBreakdown,
 }: CanvasDropMenuProps) {
   const sk = dropMenu.sourceKey;
   const srcEnt = sk.startsWith('ent:')
@@ -258,16 +258,7 @@ export const CanvasDropMenu = React.memo(function CanvasDropMenu({
             onClick={async () => {
               onClose();
               if (!srcEnt || !rawText) return;
-              const ops = scriptOutlineToShotOperations(
-                sequence,
-                rawText,
-                {
-                  entityId: srcEnt.id,
-                  version: srcEnt.version,
-                },
-                upstreamEntities,
-              );
-              if (ops.length) await onEdit(`从「${srcEnt.name}」拆解分镜`, ops);
+              onBreakdown(srcEnt);
             }}
           >
             <span className="cc-menu-item-label">

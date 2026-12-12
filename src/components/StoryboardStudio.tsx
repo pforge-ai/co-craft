@@ -228,7 +228,7 @@ export function StoryboardStudio({
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="submit" className="button tiny primary" disabled={!outlineDraft.trim()}>
-              一键拆解生成分镜
+              {compositeShots.length ? "追加到现有分镜之后" : "一键拆解生成分镜"}
             </button>
           </div>
         </form>

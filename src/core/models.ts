@@ -13,11 +13,11 @@ export const modelUses: { id: ModelUse; name: string; description: string }[] = 
 export const adapters: { id: ModelAdapter; name: string; uses: ModelUse[] }[] = [
   { id: 'chat', name: '对话 / 多模态', uses: ['agent', 'vision'] },
   { id: 'dashscope-image', name: '阿里百炼 / 千问 · 图像生成 (Qwen-Image / 万相 / Z-Image / 可灵)', uses: ['image'] },
-  { id: 'dashscope-video', name: '阿里百炼 / 千问 · 视频生成 (Wan 3.0 / 2.7 / HappyHorse / 可灵)', uses: ['video'] },
+  { id: 'dashscope-video', name: '阿里百炼 / 千问 · 视频生成 (HappyWan / Wan 3.0 / 2.7 / HappyHorse / 可灵)', uses: ['video'] },
   { id: 'dashscope-speech', name: '阿里百炼 / 千问 · 语音合成 (Qwen-TTS)', uses: ['speech'] },
   { id: 'dashscope-transcription', name: '阿里百炼 / 千问 · 语音识别 (Qwen-ASR)', uses: ['transcription'] },
   { id: 'ark-image', name: '火山方舟 · Seedream 图像生成', uses: ['image'] },
-  { id: 'ark-video', name: '火山方舟 · Seedance 视频生成', uses: ['video'] },
+  { id: 'ark-video', name: '方舟兼容 · Seedance / Magi 视频生成', uses: ['video'] },
   { id: 'minimax-image', name: 'MiniMax · 图像生成 (H3-Image / image-01)', uses: ['image'] },
   { id: 'minimax-video', name: 'MiniMax · 视频生成 (H3 / 海螺 Hailuo)', uses: ['video'] },
   { id: 'minimax-speech', name: 'MiniMax · 语音合成 (Speech 2.8 / 2.6)', uses: ['speech'] },
@@ -38,6 +38,52 @@ export const MINIMAX_VOICES = [
   'audiobook_male_1',
   'audiobook_female_1',
 ];
+
+export const SAND_API = 'https://api.sandai.cn';
+export const HAPPYWAN_REGIONS = {
+  'cn-beijing': '北京',
+  'cn-hongkong': '中国香港',
+  'ap-southeast-1': '新加坡',
+  'ap-northeast-1': '东京',
+  'eu-central-1': '法兰克福',
+  'us-east-1': '弗吉尼亚',
+};
+export function parseHappyWanEndpoint(baseUrl: string) {
+  const match = /^https:\/\/([a-z0-9][a-z0-9-]{0,62})\.([a-z0-9-]+)\.maas\.aliyuncs\.com(?:\/api\/v1)?\/?$/i.exec(baseUrl.trim());
+  if (!match || !Object.hasOwn(HAPPYWAN_REGIONS, match[2])) return undefined;
+  return { workspace: match[1], region: match[2] };
+}
+
+export const isMagi = (id: string) => /^magi-2$/i.test(id.trim());
+export const isHappyWan = (id: string) => /^happywan(?:-prime(?:-us)?)?$/i.test(id.trim());
+
+export function happyWanSupportsRegion(id: string, region?: string) {
+  return id.toLowerCase() !== 'happywan-prime-us' || !region || region === 'us-east-1';
+}
+
+export function videoConnectionIssue(
+  m: ModelDefinition,
+  p: ProviderConnection,
+  videos: number,
+  storage: Settings['mediaStorage'],
+) {
+  if (isMagi(m.modelId) && p.protocol !== 'sandai') return '请在快速配置中添加 Sand AI · Magi 连接';
+  if (isHappyWan(m.modelId)) {
+    const space = parseHappyWanEndpoint(p.baseUrl);
+    if (!space && p.protocol !== 'happywan') return '请添加 HappyWan 业务空间，普通百炼地址不支持该模型';
+    if (!happyWanSupportsRegion(m.modelId, space?.region))
+      return 'HappyWan Prime US 仅适用于弗吉尼亚，请选择标准版或优速版';
+    if (
+      videos &&
+      space &&
+      !['cn-beijing', 'ap-southeast-1'].includes(space.region) &&
+      !isMediaStorageConfigured(storage)
+    )
+      return '此地域的参考视频需要 HTTPS 直链，请在「素材与存储」配置临时存储，或切换模型';
+  }
+  if (videos && m.adapter === 'ark-video' && !isMagi(m.modelId) && !isMediaStorageConfigured(storage))
+    return '参考视频需要 HTTPS 直链，请配置临时存储或切换模型';
+}
 
 export const providerPresets: Omit<ProviderConnection, 'id' | 'hasApiKey'>[] = [
   {
@@ -81,6 +127,8 @@ export const providerPresets: Omit<ProviderConnection, 'id' | 'hasApiKey'>[] = [
   },
   { name: 'OpenRouter', protocol: 'openai', baseUrl: 'https://openrouter.ai/api/v1', requiresKey: true },
   { name: '本地模型', protocol: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', requiresKey: false },
+  { name: 'Sand AI · Magi', protocol: 'sandai', baseUrl: SAND_API, requiresKey: true },
+  { name: '阿里百炼 · HappyWan', protocol: 'happywan', baseUrl: '', requiresKey: true },
   { name: '自定义连接', protocol: 'openai', baseUrl: '', requiresKey: true },
 ];
 
@@ -95,6 +143,26 @@ export const providerModelSuites: Partial<
     }
   >
 > = {
+  sandai: {
+    label: '添加 Magi 2',
+    models: [{
+      name: 'Magi 2 · Sand AI', modelId: 'magi-2', adapter: 'ark-video', capabilities: ['video'],
+      parameters: { resolution: '1080p', ratio: '16:9', duration: 5, generate_audio: true },
+    }],
+    defaultRoles: { video: 'magi-2' },
+  },
+  happywan: {
+    label: '添加 HappyWan 标准版与优速版',
+    models: [
+      ['happywan', 'HappyWan · 标准版'],
+      ['happywan-prime', 'HappyWan Prime · 优速版'],
+      ['happywan-prime-us', 'HappyWan Prime US · 优速版'],
+    ].map(([modelId, name]) => ({
+      name, modelId, adapter: 'dashscope-video', capabilities: ['video'],
+      parameters: { resolution: '720P', ratio: 'adaptive', duration: 5, audio: true },
+    })),
+    defaultRoles: { video: 'happywan' },
+  },
   dashscope: {
     label: '一键添加百炼推荐全模态套件 (9 项)',
     models: [
@@ -281,6 +349,8 @@ export interface CuratedModelOption {
 }
 
 export const curatedModelsByProtocol: Record<ProviderConnection['protocol'], CuratedModelOption[]> = {
+  sandai: providerModelSuites.sandai!.models,
+  happywan: providerModelSuites.happywan!.models,
   dashscope: [
     // Image — Qwen-Image 3.0 / 2.1 / 2.0 / Edit, Wan 2.7 / 2.6, Z-Image, Hosted Kling v3
     { modelId: 'qwen-image-3.0-pro', name: '千问 Qwen-Image 3.0 Pro · 复杂排版与精准文字', adapter: 'dashscope-image', capabilities: ['image'], parameters: { size: '1280*720', prompt_extend: true, watermark: false } },
@@ -439,6 +509,31 @@ export function modelInputCapabilities(
   if (!model) return base;
   const id = (model.modelId || '').toLowerCase();
   const adapter = model.adapter;
+
+  if ((adapter === 'ark-video' && isMagi(id)) || (adapter === 'dashscope-video' && isHappyWan(id))) {
+    const magi = isMagi(id);
+    return {
+      ...base,
+      referenceMode: 'media-flex',
+      maxReferences: magi ? 10 : 50,
+      maxReferenceVideos: magi ? 5 : 10,
+      maxReferenceAudios: magi ? 5 : 10,
+      maxTotalReferences: magi ? 20 : 70,
+      supportsMixedMediaRefs: true,
+      supportsLastFrame: true,
+      supportsResolution: true,
+      resolutions: magi ? ['1080p'] : ['480P', '720P', '1080P'],
+      supportsAspectRatio: true,
+      aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'],
+      supportsSizeInput: false,
+      supportsAudioToggle: true,
+      durationRange: magi ? [4, 30] : [2, 45],
+      referencePromptHint: '单图用作首帧。首尾帧不能与其他参考素材混用。',
+      hint: magi
+        ? 'Magi 2 · 1080p，4–30 秒。参考视频上传至 Sand AI 组织素材库。'
+        : 'HappyWan · 2–45 秒。可用图1、视频1、音频1引用素材。',
+    };
+  }
 
   if (adapter === 'dashscope-image') {
     if (/^z-image/i.test(id)) {
@@ -781,6 +876,21 @@ export function modelInputCapabilities(
   return base;
 }
 
+/** Validate the actual selection before legacy form code can truncate it. */
+export function validateVideoReferences(
+  model: ModelDefinition, images: number, videos: number, audios: number, hasLastFrame: boolean,
+) {
+  const caps = modelInputCapabilities(model);
+  if (hasLastFrame && !caps.supportsLastFrame) throw new Error('当前模型不支持尾帧，请切换模型或移除尾帧');
+  if (images + videos + audios > (caps.maxTotalReferences ?? Infinity))
+    throw new Error('参考素材总数超出所选模型的限制，请减少素材');
+  if (hasLastFrame && (images !== 1 || videos || audios))
+    throw new Error('首尾帧模式只支持一对图片，请移除其他参考素材');
+  if (images > caps.maxReferences || videos > (caps.maxReferenceVideos ?? 0) || audios > (caps.maxReferenceAudios ?? 0))
+    throw new Error('最多可选 ' + caps.maxReferences + ' 张图片、' + (caps.maxReferenceVideos ?? 0) +
+      ' 段视频和 ' + (caps.maxReferenceAudios ?? 0) + ' 段音频，请减少参考素材');
+}
+
 export function suggestedModelsFor(
   protocol?: ProviderConnection['protocol'],
   adapter?: ModelAdapter,
@@ -810,6 +920,9 @@ export function inferModelFromId(
     };
   }
   const lower = id.toLowerCase();
+  if (protocol === 'sandai' || protocol === 'happywan') {
+    return { ...providerModelSuites[protocol]!.models[0], name: id, modelId: id };
+  }
   if (protocol === 'dashscope') {
     if (/(qwen-image|z-image|wan2\.7-image|wan2\.6-image|wanx|t2i|i2i|image-generation|reference2image|flux|stable-diffusion)/i.test(lower)) {
       return { name: id, modelId: id, adapter: 'dashscope-image', capabilities: ['image'], parameters: { size: '1280*720' } };
@@ -820,7 +933,7 @@ export function inferModelFromId(
     if (/\bs2v\b|-s2v/i.test(lower)) {
       return { name: id, modelId: id, adapter: 'dashscope-video', capabilities: ['video'], parameters: { resolution: '720P', style: 'speech' } };
     }
-    if (/(happyhorse|wan\d|t2v|i2v|r2v|kf2v|video|pixverse|vidu)/i.test(lower)) {
+    if (/(happywan|happyhorse|wan\d|t2v|i2v|r2v|kf2v|video|pixverse|vidu)/i.test(lower)) {
       return { name: id, modelId: id, adapter: 'dashscope-video', capabilities: ['video'], parameters: { resolution: '720P', duration: 5 } };
     }
     if (/(tts|cosyvoice|sambert)/i.test(lower)) {
@@ -940,6 +1053,8 @@ export function compatibleAdapters(provider?: ProviderConnection) {
   return adapters.filter((a) => {
     if (protocol === 'system') return a.id === 'system-speech';
     if (!protocol || a.id === 'system-speech') return false;
+    if (protocol === 'sandai') return a.id === 'ark-video';
+    if (protocol === 'happywan') return a.id === 'dashscope-video';
     if (a.id === 'chat') return true;
     if (protocol === 'dashscope') return a.id.startsWith('dashscope-') || a.id === 'openai-image';
     if (protocol === 'ark') return a.id === 'ark-image' || a.id === 'ark-video';
@@ -1008,18 +1123,21 @@ export function recommendModelForInputs(
     const fitsMixed = (m: ModelDefinition) => {
       const c = modelInputCapabilities(m);
       if (!c.supportsMixedMediaRefs) return false;
-      if (refVideoCount > 0 && (c.maxReferenceVideos ?? 0) < 1) return false;
-      if (refAudioCount > 0 && (c.maxReferenceAudios ?? 0) < 1) return false;
+      if (refVideoCount > (c.maxReferenceVideos ?? 0) || refCount > c.maxReferences) return false;
+      if (refAudioCount > (c.maxReferenceAudios ?? 0) ||
+          refAudioCount + refVideoCount + refCount > (c.maxTotalReferences ?? Infinity)) return false;
       return true;
     };
     const hasMediaStorage = isMediaStorageConfigured(settings.mediaStorage);
-    const defaultNeedsUnconfiguredStorage =
-      defaultModel?.adapter === 'ark-video' && refVideoCount > 0 && !hasMediaStorage;
-    if (defaultModel && isConnected(defaultModel) && fitsMixed(defaultModel) && !defaultNeedsUnconfiguredStorage) {
-      return defaultModel;
-    }
+    const ready = (m:ModelDefinition) => {
+      const provider = settings.providers.find(p=>p.id===m.providerId);
+      return provider && isConnected(m) && fitsMixed(m) &&
+        !videoConnectionIssue(m,provider,refVideoCount,settings.mediaStorage);
+    };
+    if (defaultModel && ready(defaultModel)) return defaultModel;
     const mixedPriority = (m: ModelDefinition) => {
       const mid = m.modelId.toLowerCase();
+      if (isMagi(mid) || isHappyWan(mid)) return 2;
       if (/minimax-h3/i.test(mid)) return 1;
       if (!hasMediaStorage && refVideoCount > 0 && m.adapter === 'ark-video') {
         if (/seedance-2-5|seedance-2\.5/i.test(mid)) return 7;
@@ -1034,6 +1152,7 @@ export function recommendModelForInputs(
     };
     const sorted = [...models].sort((a, b) => mixedPriority(a) - mixedPriority(b));
     const hit =
+      sorted.find(ready) ||
       sorted.find((m) => isConnected(m) && fitsMixed(m)) ||
       (defaultModel && fitsMixed(defaultModel) ? defaultModel : undefined) ||
       sorted.find(fitsMixed);

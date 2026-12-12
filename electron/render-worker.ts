@@ -1,7 +1,7 @@
 import { renderMedia, renderStill, selectComposition, makeCancelSignal } from '@remotion/renderer';
 import { existsSync, readdirSync } from 'node:fs';
 import { link, rename, unlink } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { constants, homedir, setPriority } from 'node:os';
 import { join } from 'node:path';
 
 function findHeadlessBrowser(): string | undefined {
@@ -28,15 +28,25 @@ function findHeadlessBrowser(): string | undefined {
 const port = (process as any).parentPort;
 const send = (data: unknown) => port.postMessage(data);
 const { cancel, cancelSignal } = makeCancelSignal();
+let cancelled = false;
 
 let devBundleCache: Promise<string> | undefined;
 
 port.on('message', async ({ data }: any) => {
   if (data.type === 'cancel') {
+    cancelled = true;
     cancel();
     return;
   }
   if (data.type !== 'render') return;
+  // Only deprioritize this background worker, never the interactive Electron main process.
+  if (!data.still) {
+    try {
+      setPriority(process.pid, constants.priority.PRIORITY_BELOW_NORMAL);
+    } catch {
+      // Some hosts don't allow changing scheduler priority. Export still works.
+    }
+  }
   const temporary = data.output + '.rendering' + (data.still ? '.png' : '.mp4');
   try {
     const browserExecutable = findHeadlessBrowser();
@@ -116,6 +126,7 @@ port.on('message', async ({ data }: any) => {
           }),
       });
     }
+    if (cancelled) throw new Error('导出已取消');
     try {
       await link(temporary, data.output);
       await unlink(temporary);

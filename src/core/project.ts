@@ -1,3 +1,4 @@
+import {clipFades,sliceFades} from './audioEnvelope';
 import type {
   Project,
   Sequence,
@@ -16,7 +17,33 @@ import { applyStyleTokensToClip, resolveProjectStyle } from './presets';
 import { scaleKeyframesForFps, splitKeyframesForSplit } from './keyframes';
 import { reframeClipForTargetAspect } from './system1Rules';
 
+import { findTrackForClip, isClipTrackActive } from './tracks';
+
 export { reframeClipForTargetAspect };
+
+/** Timeline marks are [in, out). Only the renderer API takes an inclusive last frame. */
+export function markedRange(seq: Sequence) {
+  if (seq.inFrame == null && seq.outFrame == null) return null;
+  const end = durationOf(seq);
+  const a = Math.round(seq.inFrame ?? 0);
+  const b = Math.round(seq.outFrame ?? end);
+  const inFrame = Math.max(0, Math.min(a, b));
+  const outFrame = Math.min(end, Math.max(a, b));
+  return outFrame > inFrame ? { inFrame, outFrame } : null;
+}
+
+export function getEffectivePlaybackRate(clip: Pick<Clip, 'props'>): number {
+  const raw = Number(clip.props.playbackRate ?? 1);
+  return Number.isFinite(raw) && raw > 0 ? Math.max(0.25, Math.min(4, raw)) : 1;
+}
+
+export function sourceAt(clip: Pick<Clip, 'props' | 'sourceIn' | 'kind'>, offset: number) {
+  if (clip.kind === 'image') return 0;
+  if (clip.props.freezeFrame !== undefined) return clip.sourceIn;
+  // Only the edit point is quantized. Rounding each source delta makes consecutive cuts drift.
+  const position = clip.sourceIn + offset * getEffectivePlaybackRate(clip);
+  return Math.max(0, clip.kind === 'video' || clip.kind === 'audio' ? position : Math.round(position));
+}
 
 export const uid = (prefix = 'id') => `${prefix}_${crypto.randomUUID().slice(0, 12)}`;
 export const clone = <T>(v: T): T => structuredClone(v);
@@ -197,7 +224,8 @@ export function validateProject(p: Project): void {
       if (
         !Number.isInteger(c.start) ||
         !Number.isInteger(c.duration) ||
-        !Number.isInteger(c.sourceIn) ||
+        !Number.isFinite(c.sourceIn) ||
+        (c.kind !== 'video' && c.kind !== 'audio' && !Number.isInteger(c.sourceIn)) ||
         c.start < 0 ||
         c.duration < 1 ||
         c.sourceIn < 0
@@ -222,10 +250,9 @@ export function validateProject(p: Project): void {
             throw new Error(`「${c.name}」的定格帧超出了原素材范围`);
           }
         } else {
-          const rawRate = Number(c.props?.playbackRate ?? 1);
-          const rate = Number.isFinite(rawRate) && rawRate > 0 ? Math.max(0.25, Math.min(4, rawRate)) : 1;
+          const rate = getEffectivePlaybackRate(c);
           const consumedSourceFrames = Math.floor(c.duration * rate);
-          if (c.sourceIn + consumedSourceFrames > assetFrames) {
+          if (c.sourceIn + consumedSourceFrames > assetFrames + 1e-7) {
             throw new Error(`「${c.name}」超出了原素材时长`);
           }
         }
@@ -379,6 +406,12 @@ export function applyOperations(
 ): Project {
   const p = clone(input);
   const enforceStrict = author === 'agent' && scope?.strict;
+  const scopeSequence = input.sequences.find(s => s.id === scope?.sequenceId);
+  const allowed = new Set(scope?.clipIds || []);
+  if (enforceStrict && scope?.sequenceId && !scopeSequence) throw new Error('指定成片不存在，请重新指定修改范围');
+  if (enforceStrict && allowed.size && (!scopeSequence || [...allowed].some(id => !scopeSequence.clips.some(c=>c.id===id)))) {
+    throw new Error('选中片段已变化，请重新指定修改范围');
+  }
   const only = (value: object, keys: string[]) => {
     if (!value || Object.keys(value).some((k) => !keys.includes(k)))
       throw new Error('修改包含不支持的字段，请使用对应的编辑操作');
@@ -422,16 +455,9 @@ export function applyOperations(
           throw new Error('超出用户指定的片段修改范围（仅改此处模式下不允许修改整条成片设置）');
         }
         if (op.type === 'addClip') {
-          const targetSeq = p.sequences.find((sq) => sq.id === op.sequenceId);
-          const scopedClips = targetSeq?.clips.filter((cl) => scope.clipIds!.includes(cl.id)) || [];
-          if (scopedClips.length > 0) {
-            const minS = Math.min(...scopedClips.map((cl) => cl.start));
-            const maxE = Math.max(...scopedClips.map((cl) => cl.start + cl.duration));
-            const newEnd = op.clip.start + op.clip.duration;
-            if (newEnd <= minS || op.clip.start >= maxE) {
-              throw new Error('超出用户指定的片段修改范围（仅允许在选定镜头时间区间内叠加内容）');
-            }
-          }
+          const contained = scopeSequence?.clips.some(c => allowed.has(c.id) && !c.locked &&
+            op.clip.start >= c.start && op.clip.start + op.clip.duration <= c.start + c.duration);
+          if (!contained) throw new Error('超出用户指定的片段修改范围（新片段必须位于选区内）');
         }
       }
     }
@@ -688,7 +714,7 @@ export function applyOperations(
       continue;
     }
     if (op.type === 'forkSequenceBranch') {
-      const src = p.sequences.find((s) => s.id === op.sourceSequenceId) || p.sequences[0];
+      const src = op.sourceSequenceId ? p.sequences.find(s => s.id === op.sourceSequenceId) : p.sequences[0];
       if (!src) throw new Error('源成片分支不存在');
       const cleanBranch = op.branchName.trim() || `branch-${p.sequences.length}`;
       const dstW = op.width || src.width;
@@ -706,7 +732,7 @@ export function applyOperations(
         width: dstW,
         height: dstH,
         clips: src.clips.map((c) => {
-          const nextClip: Clip = { ...clone(c), id: uid('clip'), locked: false };
+          const nextClip: Clip = { ...clone(c), id: uid('clip'), parentClipId: c.id, locked: op.preserveLocks ? c.locked : false };
           if (!shouldReframe) return nextClip;
           const override = op.focalOverrides?.[c.id] || (c.assetId ? op.focalOverrides?.[c.assetId] : undefined);
           return reframeClipForTargetAspect(nextClip, src.width, src.height, dstW, dstH, override);
@@ -761,6 +787,26 @@ export function applyOperations(
         Object.keys(op.changes).some((k) => ['width', 'height', 'fps'].includes(k))
       )
         throw new Error('成片包含锁定片段，不能修改画幅与帧率');
+      if ('fps' in op.changes && op.changes.fps !== s.fps) {
+        const fps = op.changes.fps;
+        if (typeof fps !== 'number' || !Number.isInteger(fps) || fps < 1 || fps > 120)
+          throw new Error('帧率必须为 1 到 120 之间的整数');
+        if (s.clips.some((c) => c.locked || findTrackForClip(c, s.tracks || [])?.locked))
+          throw new Error('成片包含锁定片段或轨道，请先解锁再修改帧率');
+        const ratio = fps / s.fps;
+        const frame = (n: number) => Math.round(n * ratio);
+        const range = markedRange(s);
+        if (
+          range &&
+          frame(range.inFrame) === frame(range.outFrame) &&
+          !('inFrame' in op.changes || 'outFrame' in op.changes)
+        )
+          throw new Error('选段不足一帧，请先扩大或清除入出点');
+        s.clips = s.clips.map((c) => atFrameRate(c, ratio));
+        if (s.markers) s.markers = s.markers.map((m) => ({ ...m, frame: frame(m.frame) }));
+        if (s.inFrame != null) s.inFrame = frame(s.inFrame);
+        if (s.outFrame != null) s.outFrame = frame(s.outFrame);
+      }
       Object.assign(s, op.changes);
       continue;
     }
@@ -909,9 +955,20 @@ export function applyOperations(
         'subjectIds',
         'subjectBindings',
         'shotNotes',
+        'scriptSource',
         'props',
       ]);
       const { id, ...changes } = op.changes;
+      // A manual fade edit starts a fresh ramp on that edge.
+      if (changes.props)
+        for (const edge of ['fadeIn', 'fadeOut']) {
+          if (
+            edge in changes.props &&
+            !(edge + 'Offset' in changes.props) &&
+            changes.props[edge] !== c.props[edge]
+          )
+            delete c.props[edge + 'Offset'];
+        }
       Object.assign(c, changes, changes.props ? { props: { ...c.props, ...changes.props } } : {});
       if (changes.transitionIn === null) delete c.transitionIn;
       if ('keyframes' in changes && (!changes.keyframes || Object.keys(changes.keyframes).length === 0)) {
@@ -934,8 +991,64 @@ export function applyOperations(
       }
     }
   }
+  if (enforceStrict && scope?.sequenceId) {
+    // Check the result as well as explicit command IDs. Ripple, reorder or a shared
+    // component edit must not change other shots indirectly.
+    const changed = (before: unknown, after: unknown) => JSON.stringify(before) !== JSON.stringify(after);
+    for (const seq of input.sequences) {
+      const next = p.sequences.find((s) => s.id === seq.id);
+      const other = seq.id !== scope.sequenceId;
+      if (!next || (other && changed(seq, next))) throw new Error('超出当前成片修改范围');
+      for (const c of seq.clips) {
+        if (!other && !c.locked && (!allowed.size || allowed.has(c.id))) continue;
+        if (
+          changed(
+            c,
+            next.clips.find((x) => x.id === c.id),
+          )
+        )
+          throw new Error('超出修改范围，操作还会影响「' + c.name + '」');
+        for (const ref of [c, ...(c.takes || [])]) {
+          if (
+            ref.componentId &&
+            changed(
+              input.components.find((t) => t.id === ref.componentId),
+              p.components.find((t) => t.id === ref.componentId),
+            )
+          )
+            throw new Error('共享组件超出修改范围，请复制为独立组件');
+          if (
+            ref.assetId &&
+            changed(
+              input.assets.find((t) => t.id === ref.assetId)?.path,
+              p.assets.find((t) => t.id === ref.assetId)?.path,
+            )
+          )
+            throw new Error('共享素材超出修改范围，请导入为新素材');
+        }
+      }
+    }
+  }
   validateProject(p);
   return p;
+}
+
+// Candidate media share a timeline window, but can have different speeds and source trims.
+function slicedTakes(clip: Clip, from: number, duration: number, fps: number) {
+  return clip.takes?.map((take) => {
+    const source = take.id === clip.activeTakeId ? clip : take;
+    const props = clone(source.props);
+    if (source.kind === 'video' || source.kind === 'audio')
+      Object.assign(props, sliceFades({ ...clip, ...source }, from, duration, fps));
+    return {
+      ...take,
+      kind: source.kind,
+      assetId: source.assetId,
+      componentId: source.componentId,
+      sourceIn: sourceAt(source, from),
+      props,
+    };
+  });
 }
 
 export function splitOperations(sequence: Sequence, clip: Clip, at: number): EditOperation[] {
@@ -949,12 +1062,22 @@ export function splitOperations(sequence: Sequence, clip: Clip, at: number): Edi
     name: clip.name + ' · 2',
     start: at,
     duration: clip.duration - offset,
-    sourceIn: clip.kind === 'image' ? 0 : clip.sourceIn + offset,
+    sourceIn: sourceAt(clip, offset),
   };
   delete secondHalf.transitionIn;
   if (splitKf.right) secondHalf.keyframes = splitKf.right;
   else delete secondHalf.keyframes;
   const firstChanges: Partial<Clip> = { duration: offset };
+  if (clip.kind === 'video' || clip.kind === 'audio') {
+    firstChanges.props = sliceFades(clip, 0, offset, sequence.fps);
+    Object.assign(secondHalf.props, sliceFades(clip, offset, secondHalf.duration, sequence.fps));
+  }
+  if (clip.takes?.length) {
+    firstChanges.takes = slicedTakes(clip, 0, offset, sequence.fps);
+    secondHalf.takes = slicedTakes(clip, offset, secondHalf.duration, sequence.fps);
+  }
+  if (clip.transitionIn && clip.transitionIn.durationFrames > offset)
+    firstChanges.transitionIn = { ...clip.transitionIn, durationFrames: offset };
   if (clip.keyframes) firstChanges.keyframes = splitKf.left;
   return [
     { type: 'updateClip', sequenceId: sequence.id, clipId: clip.id, changes: firstChanges },
@@ -978,6 +1101,7 @@ export function detachAudioFromClipOperations(
 ): { operations: EditOperation[]; audioClipId: string } {
   if (clip.locked) throw new Error('片段已锁定，请先解锁再分离音画');
   if (clip.kind !== 'video' || !clip.assetId) throw new Error('仅支持对包含素材的视频片段执行音画分离');
+  if (clip.props.freezeFrame !== undefined) throw new Error('定格片段没有可分离的声音');
   const audioClipId = uid('clip');
   const detached: Clip = {
     ...newClip('audio', clip.start, clip.assetId),
@@ -986,10 +1110,12 @@ export function detachAudioFromClipOperations(
     duration: clip.duration,
     sourceIn: clip.sourceIn,
     audioAttachMode: 'timeline',
+    ...(clip.muted ? { muted: true } : {}),
     props: {
+      playbackRate: getEffectivePlaybackRate(clip),
+      ...(clip.props.pan !== undefined ? { pan: clip.props.pan } : {}),
       volume: clip.props.volume !== undefined ? Number(clip.props.volume) : 1,
-      ...(clip.props.fadeIn !== undefined ? { fadeIn: Number(clip.props.fadeIn) } : {}),
-      ...(clip.props.fadeOut !== undefined ? { fadeOut: Number(clip.props.fadeOut) } : {}),
+      ...clipFades(clip,sequence.fps),
     },
     ...(clip.keyframes?.volume?.length ? { keyframes: { volume: clone(clip.keyframes.volume) } } : {}),
   };
@@ -1059,6 +1185,7 @@ export function preflightSequence(
   project: Project,
   sequenceId: string,
   missingAssetIds: string[] = [],
+  range?: [number, number],
 ): PreflightIssue[] {
   const issues: PreflightIssue[] = [];
   const seq = project.sequences.find((s) => s.id === sequenceId);
@@ -1160,15 +1287,38 @@ export function preflightSequence(
     }
   }
 
+  const included = seq.clips.filter(
+    (c) => (!range || (c.start < range[1] && c.start + c.duration > range[0])) && isClipTrackActive(seq, c),
+  );
+  const placeholders = included
+    .filter(
+      (c) =>
+        c.kind === 'title' && c.track === 'visual' && String(c.props.subtitle || '').includes('分镜占位'),
+    )
+    .sort((a, b) => a.start - b.start);
+  if (placeholders.length)
+    issues.push({
+      id: 'storyboard-draft',
+      severity: 'warning',
+      title: placeholders.length + ' 个镜头还在使用分镜占位画面',
+      detail: '可先导出草稿，也可以定位到第一个镜头替换素材。',
+      clipId: placeholders[0].id,
+      frame: placeholders[0].start,
+    });
+
   // 2b. Muted audio track / embedded video audio notice (Warning)
-  const hasVideoWithAudio = seq.clips.some(
+  const hasVideoWithAudio = included.some(
     (c) =>
       c.kind === 'video' &&
       !muted.has(c.track) &&
       !c.muted &&
       project.assets.find((a) => a.id === c.assetId)?.hasAudio,
   );
-  const hasAudioClips = seq.clips.some((c) => c.track === 'audio' && !c.muted);
+  const hasAudioClips = included.some((c) => c.kind === 'audio' && !c.muted);
+  if (!hasVideoWithAudio && !hasAudioClips && !included.some(c => c.kind === 'code')) {
+    issues.push({ id: 'silent-output', severity: 'warning', title: '当前范围没有可用声音',
+      detail: '可添加配音或音乐，也可以继续导出无声视频。' });
+  }
   if (seq.mutedVideoAudio && hasVideoWithAudio && (muted.has('audio') || !hasAudioClips)) {
     issues.push({
       id: 'muted-all-audio',
@@ -1241,6 +1391,7 @@ export function diffSummary(a: Project, b: Project): string[] {
         result.push(`${before.locked !== c.locked ? (c.locked ? '锁定' : '解锁') : '调整'}「${c.name}」`);
     }
     for (const c of old.clips) if (!s.clips.some((x) => x.id === c.id)) result.push(`移除「${c.name}」`);
+    if (s.fps !== old.fps) result.push('调整「' + s.name + '」帧率 ' + old.fps + ' → ' + s.fps + ' fps');
     if (s.width !== old.width || s.height !== old.height) result.push(`调整「${s.name}」画幅`);
     if (JSON.stringify(s.mutedTracks || []) !== JSON.stringify(old.mutedTracks || []))
       result.push(`更新「${s.name}」轨道静音`);
@@ -1264,6 +1415,36 @@ export function diffSummary(a: Project, b: Project): string[] {
   if (JSON.stringify(a.components) !== JSON.stringify(b.components)) result.push('更新代码组件');
   if (JSON.stringify(a.vault || []) !== JSON.stringify(b.vault || [])) result.push('更新项目资产库');
   return result.length ? result : ['更新工程'];
+}
+
+/** Map source seconds into the selected timeline window, including fractional media trims. */
+export function captionsForPlacement(
+  clip: Clip,
+  fps: number,
+  segments: readonly { start: number; end: number; text: string }[],
+): Clip[] {
+  if (clip.props.freezeFrame !== undefined) return [];
+  const rate = getEffectivePlaybackRate(clip);
+  const at = (sec: number) =>
+    Math.min(clip.duration, Math.max(0, Math.round((sec * fps - clip.sourceIn) / rate)));
+  return segments.flatMap((seg) => {
+    const start = at(seg.start),
+      end = at(seg.end),
+      text = seg.text.trim();
+    if (!text || !Number.isFinite(start + end) || end <= start) return [];
+    const c = newClip('caption', clip.start + start);
+    c.duration = end - start;
+    c.name = text.slice(0, 22);
+    c.props = {
+      text,
+      fontSize: 44,
+      color: '#ffffff',
+      position: 'bottom',
+      background: '#00000085',
+      animation: 'none',
+    };
+    return [c];
+  });
 }
 
 export function transcriptToCaptionClips(sequence: Sequence, asset: Asset): Clip[] {
@@ -1295,28 +1476,14 @@ export function transcriptToCaptionClips(sequence: Sequence, asset: Asset): Clip
     }
     return out;
   }
+  // A detached video and audio may reference the same spoken interval.
+  const seen=new Set<string>();
   for (const pl of placements) {
-    const srcStartSec = pl.sourceIn / fps;
-    const srcEndSec = (pl.sourceIn + pl.duration) / fps;
-    for (const seg of segs) {
-      const ovStart = Math.max(srcStartSec, seg.start);
-      const ovEnd = Math.min(srcEndSec, seg.end);
-      if (ovEnd - ovStart < 0.08 || !seg.text.trim()) continue;
-      const timelineStart = pl.start + Math.round((ovStart - srcStartSec) * fps);
-      const timelineEnd = Math.max(timelineStart + 1, pl.start + Math.round((ovEnd - srcStartSec) * fps));
-      out.push({
-        ...newClip('caption', timelineStart),
-        duration: timelineEnd - timelineStart,
-        name: seg.text.trim().slice(0, 22) || '字幕',
-        props: {
-          text: seg.text.trim(),
-          fontSize: 44,
-          color: '#ffffff',
-          position: 'bottom',
-          background: '#00000085',
-          animation: 'none',
-        },
-      });
+    for(const clip of captionsForPlacement(pl,fps,segs)) {
+      const key=JSON.stringify([clip.start,clip.duration,clip.props.text]);
+      if(seen.has(key)) continue;
+      seen.add(key);
+      out.push(clip);
     }
   }
   return out;
@@ -1371,7 +1538,8 @@ export function createCompoundVaultItemFromClips(
       ...cloned,
       start: Math.max(0, clampedStart - minStart),
       duration: clampedDuration,
-      sourceIn: cloned.kind === 'image' ? 0 : Math.max(0, cloned.sourceIn + trimDelta),
+      sourceIn: sourceAt(cloned, trimDelta),
+      ...(cloned.takes?.length ? {takes: slicedTakes(cloned, trimDelta, clampedDuration, sequence.fps)} : {}),
       locked: false,
     });
   }
@@ -1444,6 +1612,31 @@ export function createCompoundVaultItemFromClips(
   };
 }
 
+// Round shared timeline boundaries once. Source timestamps stay in fractional frame units.
+function atFrameRate(original: Clip, ratio: number): Clip {
+  const c = clone(original);
+  if (ratio === 1) return c;
+  c.start = Math.round(original.start * ratio);
+  c.duration = Math.round((original.start + original.duration) * ratio) - c.start;
+  if (c.duration < 1) throw new Error('「' + c.name + '」换算后不足一帧，请先延长片段或选择更高帧率');
+  for (const source of [c, ...(c.takes || [])]) {
+    const trim = source.sourceIn * ratio;
+    source.sourceIn =
+      source.kind === 'image'
+        ? 0
+        : source.kind === 'audio' || source.kind === 'video'
+          ? trim
+          : Math.round(trim);
+    if (source.props.freezeFrame != null) source.props.freezeFrame = Number(source.props.freezeFrame) * ratio;
+  }
+  if (c.transitionIn)
+    c.transitionIn.durationFrames = Math.max(1, Math.round(c.transitionIn.durationFrames * ratio));
+  if (c.keyframes) {
+    c.keyframes = scaleKeyframesForFps(c.keyframes, ratio, c.duration);
+  }
+  return c;
+}
+
 /**
  * Instantiate a saved Compound Asset onto a target sequence at `atFrame`,
  * preserving relative offsets, sourceIn trims (scaled across FPS), transitions, and styling.
@@ -1461,23 +1654,10 @@ export function instantiateCompoundVaultItemOperations(
   let primaryClipId: string | undefined;
   for (const orig of bundle.clips) {
     const newId = uid('clip');
-    const c: Clip = {
-      ...clone(orig),
-      id: newId,
-      start: Math.max(0, Math.round(atFrame + orig.start * ratio)),
-      duration: Math.max(1, Math.round(orig.duration * ratio)),
-      sourceIn: orig.kind === 'image' ? 0 : Math.max(0, Math.round((orig.sourceIn || 0) * ratio)),
-      ...(orig.transitionIn
-        ? {
-            transitionIn: {
-              ...orig.transitionIn,
-              durationFrames: Math.max(1, Math.round(orig.transitionIn.durationFrames * ratio)),
-            },
-          }
-        : {}),
-      ...(orig.keyframes ? { keyframes: scaleKeyframesForFps(orig.keyframes, ratio) } : {}),
-      locked: false,
-    };
+    const c = atFrameRate(orig, ratio);
+    c.id = newId;
+    c.start = Math.max(0, Math.round(atFrame) + c.start);
+    c.locked = false;
     if (!primaryClipId || c.track === 'visual') primaryClipId = newId;
     operations.push({ type: 'addClip', sequenceId, clip: c });
   }

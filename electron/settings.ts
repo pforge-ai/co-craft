@@ -11,6 +11,7 @@ import {
   adapters,
   modelUses,
   normalizeProviderUrl,
+  parseHappyWanEndpoint,
   compatibleAdapters,
 } from '../src/core/models';
 import { MCP_MASKED_HEADER_VALUE, normalizeMcpTransport, validateMcpUrl } from '../src/core/mcp';
@@ -361,6 +362,10 @@ export class SettingsStore {
             const existing = raw.providers.find((v: any) => v.id === p.id);
             if (p.protocol !== 'system' && !p.name.trim()) throw new Error('请输入提供商名称');
             const baseUrl = p.protocol === 'system' ? '' : normalizeProviderUrl(p.baseUrl.trim());
+            if (p.protocol === 'happywan' && !parseHappyWanEndpoint(baseUrl) &&
+                !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseUrl).hostname)) {
+              throw new Error('HappyWan 需要业务空间专属地址，请前往快速配置填写空间 ID 和地域');
+            }
             const sameEndpoint =
               existing?.protocol === p.protocol &&
               (p.protocol === 'system' || normalizeProviderUrl(existing.baseUrl) === baseUrl);

@@ -124,7 +124,7 @@ export const projectIpcHandlers: IpcHandlerMap = {
         parentSequenceId: sourceSeq.id,
         forkedAtRevision: rev,
         isMainBranch: false,
-        clips: sourceSeq.clips.map((c) => ({ ...structuredClone(c), id: uid('clip'), locked: false })),
+        clips: sourceSeq.clips.map((c) => ({ ...structuredClone(c), id: uid('clip'), parentClipId: c.id, locked: false })),
       },
     });
     const envelope = await target.edit({
@@ -205,7 +205,7 @@ export const projectIpcHandlers: IpcHandlerMap = {
   'export.preflight': async (arg, ctx) => {
     const p = await ctx.getStore().project();
     const missing = p.assets.filter((a) => a.path && !existsSync(a.path)).map((a) => a.id);
-    return preflightSequence(p, arg.sequenceId, missing);
+    return preflightSequence(p, arg.sequenceId, missing, arg.range);
   },
   'export.start': async (arg, ctx) => {
     const target = ctx.getStore();

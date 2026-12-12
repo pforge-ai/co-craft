@@ -115,6 +115,8 @@ function demoSequence(portrait: boolean, photo: Asset, sound: Asset): Sequence {
       sweep: beat.sweep,
       accent: beat.photo ? '#f4af78' : '#a94728',
     });
+    // In the two diagram-only beats the diagram itself is the shot anchor.
+    if (!beat.photo) clip.track = 'visual';
     clip.duration = duration;
     clip.name = beat.name;
     clip.props.carrierOffset = beat.start;

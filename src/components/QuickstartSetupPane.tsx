@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
-import { modelUses } from '../core/models';
+import { HAPPYWAN_REGIONS, modelUses, parseHappyWanEndpoint } from '../core/models';
 import {
   QUICKSTART_PROFILES,
   applyQuickstartProfile,
@@ -39,30 +39,35 @@ export function QuickstartSetupPane({
     () => QUICKSTART_PROFILES.find((p) => p.id === profileId) || QUICKSTART_PROFILES[0],
     [profileId],
   );
-  const matchedProvider = useMemo(
-    () => findMatchingProvider(settings, profile),
-    [settings, profile],
-  );
-
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState(profile.defaultBaseUrl);
+  const [workspace, setWorkspace] = useState('');
+  const [region, setRegion] = useState('cn-beijing');
+  const endpoint =
+    profileId === 'happywan'
+      ? workspace
+        ? 'https://' + workspace + '.' + region + '.maas.aliyuncs.com/api/v1'
+        : ''
+      : baseUrl;
+  const matchedProvider = findMatchingProvider(settings, profile, endpoint);
   const [customModelId, setCustomModelId] = useState('qwen2.5:14b');
   const [showAdvancedUrl, setShowAdvancedUrl] = useState(false);
   const [overwriteDefaults, setOverwriteDefaults] = useState(true);
   const [busy, setBusy] = useState<'idle' | 'testing' | 'saving'>('idle');
-  const [status, setStatus] = useState<
-    | null
-    | {
-        kind: 'verified' | 'saved-only' | 'error';
-        title: string;
-        detail: string;
-        assignedUses?: ModelUse[];
-      }
-  >(null);
+  const [status, setStatus] = useState<null | {
+    kind: 'verified' | 'saved-only' | 'error';
+    title: string;
+    detail: string;
+    assignedUses?: ModelUse[];
+  }>(null);
 
   const selectProfile = (nextId: QuickstartProfileId) => {
     const nextProf = QUICKSTART_PROFILES.find((p) => p.id === nextId) || QUICKSTART_PROFILES[0];
     const existing = findMatchingProvider(settings, nextProf);
+    const space = parseHappyWanEndpoint(existing?.baseUrl || '');
+    setWorkspace(space?.workspace || '');
+    setRegion(space?.region || 'cn-beijing');
+    setOverwriteDefaults(!(['sandai', 'happywan'].includes(nextId) && settings.defaults.video));
     setProfileId(nextId);
     setApiKey('');
     setBaseUrl(existing?.baseUrl || nextProf.defaultBaseUrl);
@@ -83,7 +88,7 @@ export function QuickstartSetupPane({
       built = applyQuickstartProfile(settings, {
         profileId,
         apiKey,
-        baseUrl,
+        baseUrl: endpoint,
         customModelId: profile.editableModelId ? customModelId : undefined,
         overwriteDefaults,
       });
@@ -99,25 +104,29 @@ export function QuickstartSetupPane({
     if (verifyOnline) {
       setBusy('testing');
       try {
-        const probe = await window.cocraft.call<{ models: { id: string; name: string }[]; message: string }>(
-          'providers.inspect',
-          { provider: built.provider },
-        );
+        const probe = await window.cocraft.call<{
+          verified: boolean;
+          models: { id: string; name: string }[];
+          message: string;
+        }>('providers.inspect', { provider: built.provider });
+        if (!probe.verified) throw new Error(probe.message);
         setBusy('saving');
         await onApplyAndSave(built.nextSettings);
         setApiKey('');
         setStatus({
           kind: 'verified',
-          title: `已真实连通「${profile.name}」并完成全链路保存`,
-          detail: `${probe.message || '接口鉴权与连接校验通过'} · 新增 ${built.addedModelCount} 个模型，已就绪可直接创作。`,
+          title: `已验证连接并保存「${profile.name}」`,
+          detail: `${probe.message || '接口鉴权与连接校验通过'} · 新增 ${built.addedModelCount} 个模型。`,
           assignedUses: built.assignedUses,
         });
       } catch (e) {
-        const msg = String(e).replace(/^Error:.*?Error: /, '').replace(/^Error:\s*/, '');
+        const msg = String(e)
+          .replace(/^Error:.*?Error: /, '')
+          .replace(/^Error:\s*/, '');
         setStatus({
           kind: 'error',
           title: '在线连通验证未通过（尚未保存）',
-          detail: `${msg}。请核对 API Key、网络代理或接口地址；若该自建网关禁用了列表探针，可点击下方「跳过验证仅保存」。`,
+          detail: `${msg}。请核对 API Key、网络代理或接口地址；若服务未开放检测接口，可点击下方「跳过验证仅保存」。`,
         });
       } finally {
         setBusy('idle');
@@ -132,14 +141,16 @@ export function QuickstartSetupPane({
       setStatus({
         kind: 'saved-only',
         title: `已保存「${profile.name}」本地配置（未验证在线连通）`,
-        detail: `已写入 ${built.addedModelCount} 个推荐模型并更新用途默认路由；首次调用时将真实请求云端服务。`,
+        detail: `新增 ${built.addedModelCount} 个模型。${built.assignedUses.length ? '已更新下方默认用途。' : '保留原有默认模型。'}首次生成时将请求云端服务。`,
         assignedUses: built.assignedUses,
       });
     } catch (e) {
       setStatus({
         kind: 'error',
         title: '保存失败',
-        detail: String(e).replace(/^Error:.*?Error: /, '').replace(/^Error:\s*/, ''),
+        detail: String(e)
+          .replace(/^Error:.*?Error: /, '')
+          .replace(/^Error:\s*/, ''),
       });
     } finally {
       setBusy('idle');
@@ -154,8 +165,8 @@ export function QuickstartSetupPane({
         <div className="qs-step-head">
           <span className="qs-step-num">1</span>
           <div>
-            <h3>选择一家主力模型生态</h3>
-            <p>单选一家即可一次性自动写入推荐模型并配齐用途默认路由，后续随时可在左侧精细增删。</p>
+            <h3>选择服务</h3>
+            <p>可以分别配置不同服务。只想添加视频模型时，选择 Magi 或 HappyWan。</p>
           </div>
         </div>
         <div className="qs-profile-grid" role="radiogroup" aria-label="快速配置厂商方案">
@@ -168,6 +179,7 @@ export function QuickstartSetupPane({
                 key={item.id}
                 type="button"
                 role="radio"
+                disabled={busy !== 'idle'}
                 aria-checked={active}
                 className={`qs-profile-card ${active ? 'active' : ''}`}
                 onClick={() => selectProfile(item.id)}
@@ -196,18 +208,40 @@ export function QuickstartSetupPane({
         <div className="qs-step-head">
           <span className="qs-step-num">2</span>
           <div>
-            <h3>填写凭据并确认写入内容</h3>
+            <h3>填写凭据</h3>
             <p>{profile.keyHint}</p>
           </div>
         </div>
 
         <div className="qs-form-box">
+          {profileId === 'happywan' && (
+            <div className="qs-form-row-inline">
+              <label className="field" style={{ flex: 1 }}>
+                <span>百炼业务空间 ID</span>
+                <input
+                  aria-label="百炼业务空间 ID"
+                  value={workspace}
+                  placeholder="Workspace ID"
+                  onChange={(e) => setWorkspace(e.target.value.trim())}
+                />
+              </label>
+              <label className="field">
+                <span>地域</span>
+                <select aria-label="业务空间地域" value={region} onChange={(e) => setRegion(e.target.value)}>
+                  {Object.entries(HAPPYWAN_REGIONS).map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
           {profile.requiresKey ? (
             <label className="field full">
               <span>
                 <KeyRound size={12} style={{ marginRight: 5, verticalAlign: -1 }} />
-                {profile.name} API Key{' '}
-                <em>{hasSavedKey ? '本机已加密保存 · 留空将沿用已有密钥' : '仅使用 macOS safeStorage 加密保存在本机'}</em>
+                {profile.name} API Key <em>{hasSavedKey ? '已保存 · 留空沿用' : '仅在本机加密保存'}</em>
               </span>
               <input
                 aria-label="快速配置 API Key"
@@ -231,14 +265,20 @@ export function QuickstartSetupPane({
           )}
 
           <div className="qs-form-row-inline">
-            <button
-              type="button"
-              className="qs-collapse-toggle"
-              onClick={() => setShowAdvancedUrl((v) => !v)}
-            >
-              {showAdvancedUrl ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              接口地址：{baseUrl}
-            </button>
+            {profileId === 'happywan' ? (
+              <small style={{ overflowWrap: 'anywhere' }}>
+                {endpoint || '填写空间 ID 后自动生成接口地址'}
+              </small>
+            ) : (
+              <button
+                type="button"
+                className="qs-collapse-toggle"
+                onClick={() => setShowAdvancedUrl((v) => !v)}
+              >
+                {showAdvancedUrl ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                接口地址：{baseUrl}
+              </button>
+            )}
             <label className="inline-check qs-overwrite-check">
               <input
                 type="checkbox"
@@ -249,7 +289,7 @@ export function QuickstartSetupPane({
             </label>
           </div>
 
-          {showAdvancedUrl && (
+          {profileId !== 'happywan' && showAdvancedUrl && (
             <label className="field full">
               <span>自定义接口地址（Base URL）</span>
               <input
@@ -261,14 +301,22 @@ export function QuickstartSetupPane({
             </label>
           )}
 
+          {profileId === 'happywan' && <small>保存时不提交生成任务。首次生成时验证模型权限。</small>}
           <div className="qs-preview-summary">
-            <span className="qs-preview-label">将自动配齐 {profile.models.length} 个模型：</span>
+            <span className="qs-preview-label">将添加 {profile.models.length} 个推荐模型</span>
             <div className="qs-preview-tags">
-              {Object.entries(profile.defaultRoles).map(([use, mId]) => (
-                <span key={use} className="qs-route-pill">
-                  <b>{useLabelMap[use] || use}</b> → {profile.editableModelId ? customModelId || mId : mId}
-                </span>
-              ))}
+              {Object.entries(profile.defaultRoles)
+                .filter(
+                  ([use]) =>
+                    overwriteDefaults ||
+                    !settings.defaults[use as ModelUse] ||
+                    (use === 'speech' && settings.defaults.speech === 'system-speech'),
+                )
+                .map(([use, mId]) => (
+                  <span key={use} className="qs-route-pill">
+                    <b>{useLabelMap[use] || use}</b> → {profile.editableModelId ? customModelId || mId : mId}
+                  </span>
+                ))}
             </div>
           </div>
         </div>
@@ -279,7 +327,7 @@ export function QuickstartSetupPane({
           type="button"
           className="button primary"
           disabled={busy !== 'idle'}
-          onClick={() => void runSetup(true)}
+          onClick={() => void runSetup(profileId !== 'happywan')}
         >
           {busy === 'testing' ? (
             <>
@@ -291,24 +339,22 @@ export function QuickstartSetupPane({
             </>
           ) : (
             <>
-              <ShieldCheck size={14} /> 验证连通并一键配齐
+              <ShieldCheck size={14} /> {profileId === 'happywan' ? '保存视频配置' : '验证连通并一键配齐'}
             </>
           )}
         </button>
-        <button
-          type="button"
-          className="button subtle"
-          disabled={busy !== 'idle'}
-          onClick={() => void runSetup(false)}
-        >
-          <RefreshCw size={13} /> 跳过验证仅保存
-        </button>
+        {profileId !== 'happywan' && (
+          <button
+            type="button"
+            className="button subtle"
+            disabled={busy !== 'idle'}
+            onClick={() => void runSetup(false)}
+          >
+            <RefreshCw size={13} /> 跳过验证仅保存
+          </button>
+        )}
         <div className="qs-actions-spacer" />
-        <button
-          type="button"
-          className="button subtle"
-          onClick={() => onJumpToAdvanced('providers')}
-        >
+        <button type="button" className="button subtle" onClick={() => onJumpToAdvanced('providers')}>
           <SlidersHorizontal size={13} /> 高级逐项配置
         </button>
       </div>

@@ -26,7 +26,6 @@ import {
   SPATIAL_ENVIRONMENT_OPTIONS,
   SPATIAL_RENDER_PASS_OPTIONS,
 } from '../../core/spatialStage';
-import { scriptOutlineToShotOperations } from '../../core/storyboard';
 import { ROLE_LABELS, inferAssetRole } from '../../core/taxonomy';
 import type { EditOperation, Project, Sequence, VaultItem } from '../../core/types';
 import { formatCanvasDisplayName } from '../../lib/canvasLayout';
@@ -60,8 +59,9 @@ export interface CanvasVaultCardProps {
   onStartWireDrag: (e: React.PointerEvent<HTMLElement>, side: PortSide) => void;
   onToggleTrace: () => void;
   onSelectVariant: (variantId: string) => void;
-  onTextDraftChange: (val: string) => void;
-  onTextDraftClear: (expectedVal?: string) => void;
+  onTextDraftChange: (val: string, composing?: boolean) => void;
+  onSaveText: () => Promise<void>;
+  onBreakdown: (ent: VaultItem) => void;
   onRigExplodeDraftChange: (val: number | undefined) => void;
   onToggleVoicePopover: () => void;
   onToggleRigPopover: () => void;
@@ -105,7 +105,8 @@ export function CanvasVaultCard({
   onToggleTrace,
   onSelectVariant,
   onTextDraftChange,
-  onTextDraftClear,
+  onSaveText,
+  onBreakdown,
   onRigExplodeDraftChange,
   onToggleVoicePopover,
   onToggleRigPopover,
@@ -153,35 +154,7 @@ export function CanvasVaultCard({
             <>
               <button
                 type="button"
-                onClick={async () => {
-                  const rawContent = textDraft ?? ent.textContent ?? '';
-                  const content = rawContent.trim();
-                  if (!content) return;
-                  const dirty = rawContent !== (ent.textContent || '');
-                  const saveOp: EditOperation[] = dirty
-                    ? [
-                        {
-                          type: 'putVaultItem',
-                          item: {
-                            ...clone(ent),
-                            textContent: rawContent,
-                            version: ent.version + 1,
-                            updatedAt: new Date().toISOString(),
-                          },
-                        },
-                      ]
-                    : [];
-                  const ops = scriptOutlineToShotOperations(
-                    sequence,
-                    content,
-                    {
-                      entityId: ent.id,
-                      version: ent.version + (dirty ? 1 : 0),
-                    },
-                    upstreamEntities,
-                  );
-                  if (ops.length) await onEdit(`从「${ent.name}」拆解分镜`, [...saveOp, ...ops]);
-                }}
+                onClick={() => onBreakdown(ent)}
               >
                 <Clapperboard size={12} /> 拆为分镜序列
               </button>
@@ -423,27 +396,9 @@ export function CanvasVaultCard({
             value={textDraft ?? ent.textContent ?? ''}
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            onChange={(e) => onTextDraftChange(e.currentTarget.value)}
-            onBlur={(e) => {
-              const val = e.currentTarget.value;
-              if (val === (ent.textContent || '')) {
-                onTextDraftClear();
-                return;
-              }
-              void onEdit(`更新文本「${ent.name}」`, [
-                {
-                  type: 'putVaultItem',
-                  item: {
-                    ...clone(ent),
-                    textContent: val,
-                    version: ent.version + 1,
-                    updatedAt: new Date().toISOString(),
-                  },
-                },
-              ]).finally(() => {
-                onTextDraftClear(val);
-              });
-            }}
+            onChange={(e) => onTextDraftChange(e.currentTarget.value, (e.nativeEvent as InputEvent).isComposing)}
+            onCompositionEnd={(e) => onTextDraftChange(e.currentTarget.value)}
+            onBlur={() => void onSaveText().catch(() => {})}
           />
         ) : isRecipe && ent.recipe?.workshop ? (
           <div className="cc-recipe-body">
