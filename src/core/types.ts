@@ -806,6 +806,9 @@ export interface Job {
   stage: string;
   output?: string;
   exportLabel?: string;
+  /** Only local MP4 exports. The final frame in frameRange is inclusive. */
+  exportSettings?: { sequenceId: string; scale: number; frameRange?: [number, number] };
+  retryOf?: string;
   error?: string;
   createdAt: string;
   revision?: number;

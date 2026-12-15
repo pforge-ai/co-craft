@@ -12,8 +12,9 @@ export function pointerDrag(
   move: (x: number, y: number) => void,
   end?: (x: number, y: number) => void,
   cursor = 'col-resize',
+  button = 0,
 ) {
-  if (event.button !== 0) return () => {};
+  if (event.button !== button) return () => {};
   event.preventDefault();
   const element = event.currentTarget,
     id = event.pointerId;

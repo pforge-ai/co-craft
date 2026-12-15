@@ -50,6 +50,7 @@ export class MediaServer {
   private posterDir = '';
   private fontDirs = { builtinDir: '', userDir: '', projectDir: '' };
   private renderAssets = new Map<string, { asset: Asset; refs: number }>();
+  private renderScopes = new Map<string, { assets: Map<string, Asset>; projectPath: string }>();
   private server: ReturnType<typeof createServer> | null = null;
   private selfHost = '';
   private token = randomBytes(24).toString('hex');
@@ -104,6 +105,14 @@ export class MediaServer {
     }
   }
 
+  // A relink can reuse an asset ID. Never fall back to the editable project's
+  // mapping when the background worker asks for media from a pinned revision.
+  bindRenderScope(assets: Asset[], projectPath = this.projectPath) {
+    const key = randomBytes(16).toString('hex');
+    this.renderScopes.set(key, { assets: new Map(assets.map(a => [a.id, a])), projectPath });
+    return { origin: this.origin + '/snapshot/' + key, release: () => this.renderScopes.delete(key) };
+  }
+
   private lookupAsset(id: string): Asset | undefined {
     return this.projectAssets.get(id) || this.studioAssets.get(id) || this.renderAssets.get(id)?.asset;
   }
@@ -139,12 +148,24 @@ export class MediaServer {
       res.end();
       return;
     }
-    const route = decodeURIComponent(url.pathname.slice(prefix.length));
+    let route = decodeURIComponent(url.pathname.slice(prefix.length));
+    const scoped = /^snapshot\/([a-f0-9]{32})\/(media\/.*|fonts\/.*)$/.exec(route);
+    const snapshot = scoped && this.renderScopes.get(scoped[1]);
+    if (scoped) {
+      if (!snapshot) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      route = scoped[2];
+    }
+    const projectPath = snapshot ? snapshot.projectPath : this.projectPath;
     let file: string | undefined;
     if (route.startsWith('media/')) {
-      const asset = this.lookupAsset(route.slice(6));
+      const id = route.slice(6);
+      const asset = snapshot ? snapshot.assets.get(id) ?? this.studioAssets.get(id) : this.lookupAsset(id);
       if (asset && (url.searchParams.has('frame') || url.searchParams.has('t'))) {
-        if (asset.kind === 'video' && existsSync(asset.path) && this.projectPath) {
+        if (asset.kind === 'video' && existsSync(asset.path) && projectPath) {
           const fpsParam = Number(url.searchParams.get('fps') || asset.fps || 30);
           const safeFps = Number.isFinite(fpsParam) && fpsParam > 0 && fpsParam <= 240 ? fpsParam : 30;
           const tParam = url.searchParams.has('t')
@@ -154,7 +175,7 @@ export class MediaServer {
           try {
             file = await extractVideoFrame(
               asset.path,
-              this.projectPath,
+              projectPath,
               asset.id,
               timeSec,
               asset.duration,
@@ -187,7 +208,9 @@ export class MediaServer {
               ? this.fontDirs.builtinDir
               : scope === 'user'
                 ? this.fontDirs.userDir
-                : this.fontDirs.projectDir || (this.projectPath ? resolve(this.projectPath, 'assets', 'fonts') : '');
+                : snapshot && projectPath
+                  ? resolve(projectPath, 'assets', 'fonts')
+                  : this.fontDirs.projectDir || (projectPath ? resolve(projectPath, 'assets', 'fonts') : '');
           if (dir) {
             const resolvedDir = resolve(dir);
             const candidate = resolve(resolvedDir, name);

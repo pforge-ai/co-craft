@@ -39,6 +39,7 @@ app.setName('CoCraft');
 
 let draftsReady = false;
 let awaitingDrafts = false;
+let confirmingExit = false;
 let closeApproved = false;
 let quitRequested = false;
 let win: BrowserWindow,
@@ -116,6 +117,38 @@ async function importFiles(paths: string[], append = false, sequenceId?: string)
   return result;
 }
 
+function pendingExports() {
+  return jobs?.jobs.filter(j => j.type === 'export' && j.exportSettings &&
+    (j.status === 'running' || j.status === 'queued')) ?? [];
+}
+
+async function requestClose() {
+  const pending = pendingExports();
+  if (pending.length) {
+    const running = pending.filter(j => j.status === 'running').length;
+    const choice = await dialog.showMessageBox(win, {
+      type: 'warning',
+      message: '还有 ' + pending.length + ' 份成片未导出完成',
+      detail: running + ' 份正在导出，' + (pending.length - running) +
+        ' 份排队中。现在退出会中断这些任务。下次打开对应工程，可在「后台作业」按原版本重新导出。',
+      buttons: ['留下继续导出', '中断并退出'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (choice.response !== 1) {
+      quitRequested = false;
+      return;
+    }
+  }
+  if (!draftsReady || win.webContents.isCrashed()) {
+    closeApproved = true;
+    app.quit();
+    return;
+  }
+  awaitingDrafts = true;
+  emit('menu', 'flush-drafts');
+}
+
 async function createWindow() {
   win = new BrowserWindow({
     width: 1536,
@@ -142,12 +175,15 @@ async function createWindow() {
   win.on('minimize', suspendHover);
   win.on('blur', suspendHover);
   win.on('close', (event) => {
-    if (!draftsReady || closeApproved || win.webContents.isCrashed()) return;
+    if (closeApproved || quitting) return;
+    if ((!draftsReady || win.webContents.isCrashed()) && !pendingExports().length) return;
     event.preventDefault();
-    if (!awaitingDrafts) {
-      awaitingDrafts = true;
-      emit('menu', 'flush-drafts');
-    }
+    if (confirmingExit || awaitingDrafts) return;
+    confirmingExit = true;
+    void requestClose().catch((error) => {
+      quitRequested = false;
+      console.error('无法确认退出', error);
+    }).finally(() => { confirmingExit = false; });
   });
   win.webContents.on('did-start-navigation', (_, _url, inPlace, mainFrame) => {
     if (mainFrame && !inPlace) draftsReady = false;
@@ -450,7 +486,8 @@ app
 let quitting = false;
 app.on('before-quit', (event) => {
   if (quitting) return;
-  if (win && !win.isDestroyed() && draftsReady && !closeApproved && !win.webContents.isCrashed()) {
+  if (win && !win.isDestroyed() && !closeApproved &&
+      ((draftsReady && !win.webContents.isCrashed()) || pendingExports().length)) {
     event.preventDefault();
     quitRequested = true;
     win.close();

@@ -238,6 +238,33 @@ export const projectIpcHandlers: IpcHandlerMap = {
       ...(validRange ? { frameRange: validRange } : {}),
     });
   },
+  'export.retry': async (arg, ctx) => {
+    const target = ctx.getStore();
+    const previous = ctx.jobs.jobs.find(j => j.id === arg.id);
+    const settings = previous?.exportSettings;
+    if (!previous || previous.status !== 'failed' || previous.type !== 'export' || !settings ||
+        previous.revision === undefined || !Number.isSafeInteger(previous.revision)) {
+      throw new Error('这项作业没有可恢复的导出记录');
+    }
+    if (previous.projectPath !== target.path || (await target.project()).id !== previous.projectId)
+      throw new Error('请先打开原工程再重新导出');
+    const p = await target.snapshot(previous.revision).catch(() => null);
+    const seq = p?.sequences.find(s => s.id === settings.sequenceId);
+    if (!p || !seq || p.id !== previous.projectId || p.revision !== previous.revision)
+      throw new Error('原版本不可用，未导出其他版本');
+    const missing = p.assets.filter(a => a.path && !existsSync(a.path)).map(a => a.id);
+    const blocker = preflightSequence(p, seq.id, missing).find(i => i.severity === 'blocker');
+    if (blocker) throw new Error(blocker.title + '：' + blocker.detail);
+    // Never trust a historical output path. Retry into a new local file, without moving the project head.
+    const name = ctx.sanitizeFileName(seq.name, 'film') + '-v' + p.revision + '-' + uid('retry') + '.mp4';
+    if (ctx.getStore() !== target) throw new Error('已切换工程，请回到原工程重试');
+    return ctx.jobs.render(p, seq.id, join(target.path, 'exports', name), {
+      projectPath: target.path,
+      scale: settings.scale,
+      frameRange: settings.frameRange,
+      retryOf: previous.id,
+    });
+  },
   'export.still': async (arg, ctx) => {
     const store = ctx.getStore();
     const p = await store.project();

@@ -50,6 +50,7 @@ import {
   LayoutList,
   X,
 } from 'lucide-react';
+import { useCanvasCamera } from '../hooks/useCanvasCamera';
 import { pointerDrag } from '../lib/pointerDrag';
 import {
   CANVAS_LANE_TOP,
@@ -338,13 +339,10 @@ export function CreateCanvas({
       if (proximityRafRef.current) cancelAnimationFrame(proximityRafRef.current);
     };
   }, []);
-  const [pan, setPan] = useState<Pt>({ x: 96, y: 80 });
-  const [zoom, setZoom] = useState(0.95);
-  const panRef = useRef(pan);
-  const zoomRef = useRef(zoom);
-  panRef.current = pan;
-  zoomRef.current = zoom;
-
+  const { worldRef, panRef, zoomRef, zoom, setPan, move: moveCamera, zoomAt, inView, onPan } =
+    useCanvasCamera(viewportRef);
+  const [focusedShot, setFocusedShot] = useState<string>();
+  const [comparingShot, setComparingShot] = useState<string>();
   const [canvasTool, setCanvasTool] = useState<'select' | 'pan'>('select');
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [showMinimap, setShowMinimap] = useState(false);
@@ -715,6 +713,11 @@ export function CreateCanvas({
     if (!bar) return;
     const fit = () => {
       const bounds = vp.getBoundingClientRect();
+      const card = bar.closest('.cc-node')?.getBoundingClientRect();
+      const outside = card && (card.right <= bounds.left || card.left >= bounds.right ||
+        card.bottom <= bounds.top || card.top >= bounds.bottom);
+      bar.style.visibility = outside ? 'hidden' : '';
+      if (outside) return;
       const maxWidth = (bounds.width - 90) / zoom;
       bar.style.maxWidth = Math.max(0, maxWidth) + 'px';
       bar.style.translate = 'none';
@@ -728,8 +731,12 @@ export function CreateCanvas({
     const observer = new ResizeObserver(fit);
     observer.observe(vp);
     observer.observe(bar);
-    return () => observer.disconnect();
-  }, [primarySelectedId, selectedNodeIds.length, pan, zoom, layout]);
+    onPan.current = fit;
+    return () => {
+      observer.disconnect();
+      onPan.current = null;
+    };
+  }, [primarySelectedId, selectedNodeIds.length, zoom, layout, onPan]);
 
   useEffect(() => {
     const canvas = viewportRef.current;
@@ -1094,13 +1101,12 @@ export function CreateCanvas({
     }
   }, [shots.length]);
 
-  /** Fits viewport pan & zoom to show all nodes WITHOUT overwriting manual node positions (Review #11). */
+  /** Frame all nodes when possible, without modifying manual node positions. */
   function fitCanvasToNodes() {
     const entries = Object.entries(layoutRef.current);
     const vp = viewportRef.current?.getBoundingClientRect();
     if (!entries.length || !vp || vp.width < 100 || vp.height < 100) {
-      setPan({ x: 96, y: 72 });
-      setZoom(0.95);
+      moveCamera({ x: 96, y: 72 }, 0.95);
       return;
     }
     let minX = Infinity,
@@ -1126,8 +1132,18 @@ export function CreateCanvas({
     const roundedZoom = Math.round(nextZoom * 100) / 100;
     const nextPanX = Math.round((vp.width - contentW * roundedZoom) / 2 - minX * roundedZoom);
     const nextPanY = Math.round((vp.height - contentH * roundedZoom) / 2 - minY * roundedZoom);
-    setZoom(roundedZoom);
-    setPan({ x: nextPanX, y: nextPanY });
+    // At minimum zoom a long outline still overflows. Keep the start in sight.
+    const firstKey = visibleShots[0] && 'shot:' + visibleShots[0].id;
+    const first = firstKey && layoutRef.current[firstKey];
+    const size = first && nodeSizeFor(firstKey);
+    const start = (center: number, point: number, extent: number, size: number, pad: number) => {
+      const origin = center + point * roundedZoom;
+      return center + Math.max(pad - origin, Math.min(0, extent - pad - size * roundedZoom - origin));
+    };
+    moveCamera({
+      x: first && size ? start(nextPanX, first.x, vp.width, size.w, padX) : nextPanX,
+      y: first && size ? start(nextPanY, first.y, vp.height, size.h, padY) : nextPanY,
+    }, roundedZoom);
   }
 
   /** Stows asset/entity/component cards off the canvas desktop WITHOUT deleting underlying project files (undoable). */
@@ -3100,6 +3116,17 @@ export function CreateCanvas({
           <div className="cc-bottom-spacer" aria-hidden="true" />
         );
 
+  const windowedShots = visibleShots.length > 24;
+  const dismissCanvasMenus = () => {
+    setContextMenu(null);
+    setAddMenuOpen(false);
+    setDropMenu(null);
+    setTakeMenuFor(null);
+    setRigPopoverFor(null);
+    setForkSource(null);
+    setRoleMenuFor(null);
+    setDeriveMenuFor(null);
+  };
   const activePanMode = canvasTool === 'pan' || spaceHeld;
 
   return (
@@ -3168,7 +3195,8 @@ export function CreateCanvas({
         if (e.metaKey || e.ctrlKey) {
           e.preventDefault();
           const factor = e.deltaY < 0 ? 1.07 : 0.93;
-          setZoom((z) => Math.max(0.45, Math.min(1.5, Number((z * factor).toFixed(2)))));
+          const rect = e.currentTarget.getBoundingClientRect();
+          zoomAt(zoomRef.current * factor, { x: e.clientX - rect.left, y: e.clientY - rect.top });
         } else {
           setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
         }
@@ -3205,6 +3233,20 @@ export function CreateCanvas({
         const wy = Math.round((e.clientY - vp.top - panRef.current.y) / zoomRef.current);
         void createTextNode('', { x: wx - 110, y: wy - 60 });
       }}
+      onPointerDownCapture={(e) => {
+        if (e.button !== 1 && !(activePanMode && e.button === 0)) return;
+        const target = e.target as HTMLElement;
+        if (!e.currentTarget.contains(target) || target.closest(
+          'button, input, textarea, select, audio, [contenteditable=true], .cc-popover, .cc-top-hud, .cc-bottom-dock, .cc-left-rail-wrap, .cc-animatic-backdrop, .cc-quicklook-backdrop'
+        )) return;
+        e.stopPropagation();
+        dismissCanvasMenus();
+        if (spaceDownRef.current) spaceDownRef.current.panned = true;
+        const startX = e.clientX - panRef.current.x;
+        const startY = e.clientY - panRef.current.y;
+        startManagedDrag(pointerDrag(e, (mx, my) => setPan({ x: mx - startX, y: my - startY }),
+          undefined, 'grabbing', e.button));
+      }}
       onPointerDown={(e) => {
         if (
           (e.target as HTMLElement).closest(
@@ -3214,33 +3256,9 @@ export function CreateCanvas({
           return;
         }
         if (e.button === 2) return;
-        setContextMenu(null);
-        setAddMenuOpen(false);
-        setDropMenu(null);
-        setTakeMenuFor(null);
-        setRigPopoverFor(null);
-        setForkSource(null);
-        setRoleMenuFor(null);
-        setDeriveMenuFor(null);
+        dismissCanvasMenus();
 
         const vp = viewportRef.current?.getBoundingClientRect();
-        const shouldPan = activePanMode || e.button === 1;
-
-        if (shouldPan) {
-          if (spaceDownRef.current) spaceDownRef.current.panned = true;
-          const startX = e.clientX - panRef.current.x;
-          const startY = e.clientY - panRef.current.y;
-          startManagedDrag(
-            pointerDrag(
-              e,
-              (mx, my) => setPan({ x: mx - startX, y: my - startY }),
-              undefined,
-              'grabbing',
-            ),
-          );
-          return;
-        }
-
         const startClientX = e.clientX;
         const startClientY = e.clientY;
         const additive = e.shiftKey || e.metaKey || e.ctrlKey;
@@ -3592,10 +3610,11 @@ export function CreateCanvas({
 
       {/* Transformed Infinite World Layer */}
       <div
+        ref={worldRef}
         className="cc-world"
-        style={{
-          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-        }}
+        data-windowed={windowedShots || undefined}
+        onFocusCapture={(e) => setFocusedShot(e.target.closest<HTMLElement>('[data-shot-node-id]')?.dataset.shotNodeId)}
+        onBlurCapture={() => setFocusedShot(undefined)}
       >
         {/* Spatial Canvas Groups & Semantic Collapsible Zone Frames */}
         <CanvasFramesLayer
@@ -3922,6 +3941,11 @@ export function CreateCanvas({
           const pos = layout[nodeKey] || { x: 340, y: 44 };
           const selected = selectedNodeIds.includes(nodeKey);
           const isPrimarySelected = primarySelectedId === nodeKey && selectedNodeIds.length === 1;
+          // Only window the presentation. Selection, grouping, wires and edit operations
+          // keep using the full layout, including cards outside the viewport.
+          if (windowedShots && !isPrimarySelected && focusedShot !== shot.id &&
+              comparingShot !== shot.id && takeMenuFor !== shot.id && !draggingNodeKeys?.has(nodeKey) &&
+              shotReorderDrag?.fromShotId !== shot.id && !inView(pos, nodeSizeFor(nodeKey))) return null;
           const deg = wireDegrees.get(nodeKey);
           const reorderDropSide =
             shotReorderDrag && shotReorderDrag.targetShotId === shot.id ? shotReorderDrag.side : null;
@@ -3939,6 +3963,8 @@ export function CreateCanvas({
               wireTarget={wireHoverKey === nodeKey}
               upstreamEntities={upstreamEntities}
               activeVarByEnt={activeVarByEnt}
+              comparing={comparingShot === shot.id}
+              setComparing={(open) => setComparingShot(open ? shot.id : undefined)}
               takeMenuOpen={takeMenuFor === shot.id}
               activeJob={shotActiveJobs.get(shot.anchorClip.id)}
               justCompleted={Boolean(justCompletedKeys[nodeKey])}
@@ -4053,8 +4079,8 @@ export function CreateCanvas({
           rightAgentOpen={rightAgentOpen}
           onToggleRightAgent={onToggleRightAgent}
           zoom={zoom}
-          onZoomOut={() => setZoom((z) => Math.max(0.45, Math.round((z - 0.1) * 100) / 100))}
-          onZoomIn={() => setZoom((z) => Math.min(1.5, Math.round((z + 0.1) * 100) / 100))}
+          onZoomOut={() => zoomAt(zoomRef.current - 0.1)}
+          onZoomIn={() => zoomAt(zoomRef.current + 0.1)}
           onTidy={() => void tidyCanvasNodes()}
           onFit={fitCanvasToNodes}
         />

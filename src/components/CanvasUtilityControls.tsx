@@ -73,7 +73,7 @@ export function CanvasUtilityControls({
           type="button"
           title="缩小画布"
           aria-label="缩小画布"
-          disabled={zoom <= 0.45}
+          disabled={zoom <= 0.35}
           onClick={onZoomOut}
         >
           <ZoomOut size={12} />

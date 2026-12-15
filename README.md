@@ -2,7 +2,7 @@
 
 CoCraft 是一款面向 Apple Silicon macOS 的 **「3D 导演控镜 + 可编程创造 + AI 分镜资产 + 专业多轨剪辑」** 一体化桌面创作工作台（`[创造 | 剪辑]` 双模 + 独立全屏「3D 导演棚」）。你可以直接在点阵无限画布、3D 导演棚和专业多轨时间线上创作，也可以让内置编码 Agent 或外部 MCP 客户端设计画面、调用多云全模态模型、读写项目文件并发布可撤销的剪辑。
 
-当前可运行版本为 [**0.6.1**](https://github.com/pforge-ai/co-craft/releases/tag/v0.6.1)。参见[创作者体验清单与逐项验收记录](docs/CREATOR-ACCEPTANCE.md)。
+本地开发版为 **0.6.2-alpha.1**，最近发布版为 [0.6.1](https://github.com/pforge-ai/co-craft/releases/tag/v0.6.1)。参见[创作者体验清单与逐项验收记录](docs/CREATOR-ACCEPTANCE.md)。
 
 ## 直接体验
 
@@ -13,7 +13,9 @@ CoCraft 是一款面向 Apple Silicon macOS 的 **「3D 导演控镜 + 可编程
 - **调整帧率**　在「剪辑 → 属性 → 画布设置」选 24、25、30、50 或 60 fps，确认应用。片段边界、关键帧与标记按时间换算，不能保留的超短片段会得到提示。⌘Z 撤销。需要转回原帧率时优先撤销，以免多次舍入。
 - **写剧本**。在空画布输入几行对白，点「写剧本」后从文本卡拆镜。改稿后再次拆镜，先确认变更，再更新对应镜头或追加独立的一组。占位画面可导出分镜草稿。
 - **导入剪辑**。选好本地媒体即加入时间线，空格播放。按 U 仅导入素材。⌘B 分割，F 插入定格，⌘L 锁定，J/K/L 控制播放。按 I 和 O 选择范围，出点所在帧属于下一段。
-- **后台导出**　可以连续提交多份成片，按顺序渲染。点右上角「后台作业」查看版本、整片时长或选段起止时间，可取消等待中的任务。提交后继续编辑不会改动已经排队的成片。请等导出完成再退出应用。
+- **移动画布**　按 H 或按住空格拖动画布，按 V 回到选择工具。也可以按住鼠标中键从镜头卡上拖动。按住 ⌘ 或 Ctrl 滚轮缩放时，光标下的画面保持原位。
+- **后台导出**　可以连续提交多份成片，按顺序渲染。点右上角「后台作业」查看版本、整片时长或选段起止时间，可取消等待中的任务。提交后继续编辑不会改动已经排队的成片。
+- **恢复导出**　关闭窗口时若有未完成的 MP4 导出，默认留下继续导出。如果选择中断，重开原工程后在「后台作业」点「按 v… 重新导出」。从原版本、选段和尺寸重新渲染，在工程的 `exports` 目录写入新文件。旧版作业没有记录完整参数，需要手动导出。
 - **生成视频**。输入想法后先建卡，可按创作意图选模型或手选，展开摘要核对上传素材、参数和费用预估。生成后点「查看结果」或「对比画面」，可单独看完、切换试听、加入分镜或保留原版采用新画面。视频生成需要另行配置服务。配置、选模型和试播运镜都不会提交生成任务。
 - **3D 导演棚**。选动态镜头试播运镜，采用后录制。点击「用刚录的运镜生成视频」带入预演。画布还保留「动态图解」「角色设定」和键入 `/` 打开快捷指令的入口。用上下键选择，回车执行，Esc 收起。
 - **Agent 试剪**。指定要修改的片段，开启范围限制，点「新版本试剪」再发送。可查看差异、播放试剪、回到原版、另存或采用。
@@ -39,6 +41,9 @@ npm run test:creator    # 文稿、变速、分离、定格、选段与 30 秒�
 npm run test:creator -- --speeds  # 6 档速度、非零入点、切分前后和音画分离后的成片检查
 npm run test:creator -- --demo    # 从空画布新建横竖双版，横版改 25 fps，导出解码四个段落和声音
 npm run test:performance # macOS 可见窗口空闲占用、选中分镜、悬停和后台停止
+npm run test:large-canvas -- --cycles # 百镜画布、串播和五轮工程切换
+npm run test:export-recovery # 中断后按原版本重导、重连与原文件变化检查，需 FFmpeg 和 FFprobe
+npm run test:queue -- --hevc # 在 macOS 用 VideoToolbox 生成 4K HEVC 输入，检查混剪和输出
 npm run test:queue       # 本机合成 92 秒变帧率素材，验证混剪、排队和取消，需 FFmpeg
 npm run test:cuts       # 五档帧率对比连续切分前后的画面与音调
 node scripts/creator-ui.mjs       # 桌面交互，支持追加 starter、demo、fps、playback 等场景名
@@ -86,7 +91,7 @@ src/
 
 electron/
   main.ts               桌面生命周期、服务装配、应用菜单与单通道 IPC 入口
-  ipc/                  按域拆分的 78 项主进程 IPC 模块（project / media-vault / agent-tasks / skills / stage / asset-ops / system1）
+  ipc/                  按域拆分的主进程 IPC 模块（project / media-vault / agent-tasks / skills / stage / asset-ops / system1）
   providers/            纯 Node 多云驱动（dashscope / ark / minimax / openai）
   tool-service.ts       「一核两口」统一工具服务层（内置 Agent 与外部 MCP 共用 20 项核心工具）
   offscreen-capture.ts  Electron 内置 Metal GPU 离屏抓帧、验画与 3D 预演录片引擎

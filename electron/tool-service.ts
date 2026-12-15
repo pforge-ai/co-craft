@@ -1092,7 +1092,7 @@ export class CoCraftToolService {
       case 'status': {
         const p = await target.project();
         return {
-          appVersion: this.deps.appVersion || '0.6.1',
+          appVersion: this.deps.appVersion || '0.6.2-alpha.1',
           mcpBridge: this.deps.getMcpStatus?.(),
           activeProject: {
             id: p.id,

@@ -6,18 +6,20 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 
+const hevc = process.argv.includes('--hevc');
 const dir = mkdtempSync(join(tmpdir(), 'cocraft-queue-'));
 const exe = process.env.COCRAFT_PACKAGED_EXECUTABLE;
 const ffmpeg = existsSync('/opt/homebrew/bin/ffmpeg') ? '/opt/homebrew/bin/ffmpeg' : 'ffmpeg';
 const ff = (args) => execFileSync(ffmpeg, ['-v', 'error', '-nostdin', ...args], { maxBuffer: 32e6 });
 console.log('Queue acceptance', dir);
 const makeSource = (name, rate, duration, vfr) => {
+  const useHEVC = vfr && hevc;
   const file = join(dir, name + '.mp4');
   // Visuals and tones change together every two seconds. Alternate one-second spans of 30 and 15 fps.
   const visual =
     'color=c=red:r=' +
     rate +
-    ':s=320x180:d=' +
+    (useHEVC ? ':s=3840x2160:d=' : ':s=320x180:d=') +
     duration +
     ",drawbox=c=blue:t=fill:enable='gte(mod(t,4),2)'" +
     (vfr ? ",select='lt(mod(t,2),1)+not(mod(n,2))'" : '');
@@ -35,12 +37,9 @@ const makeSource = (name, rate, duration, vfr) => {
     'vfr',
     '-pix_fmt',
     'yuv420p',
-    '-c:v',
-    'libx264',
-    '-preset',
-    'ultrafast',
-    '-threads:v',
-    '2',
+    ...(useHEVC
+      ? ['-c:v', 'hevc_videotoolbox', '-tag:v', 'hvc1', '-b:v', '8M', '-bf', '0']
+      : ['-c:v', 'libx264', '-preset', 'ultrafast', '-threads:v', '2']),
     '-g',
     '30',
     '-c:a',
@@ -49,7 +48,7 @@ const makeSource = (name, rate, duration, vfr) => {
   ]);
   return file;
 };
-const files = [makeSource('vfr', 30, 92, true), makeSource('fixed', 60, 4, false)];
+const files = [makeSource('vfr', 30, hevc ? 12 : 92, true), makeSource('fixed', 60, 4, false)];
 const app = await _electron.launch({
   executablePath: exe,
   args: [...(exe ? [] : [process.cwd()]), '--use-mock-keychain'],
@@ -66,10 +65,14 @@ try {
   const id = project.sequences[0].id;
   const edit = (base, operations) =>
     call('project.edit', { name: '混剪验收', projectId: base.id, baseRevision: base.revision, operations });
-  const vfr = project.assets.find((a) => a.duration > 90),
+  const vfr = project.assets.find((a) => a.duration > 10),
     fixed = project.assets.find((a) => a.fps === 60);
   assert.ok(vfr && fixed && vfr.fps > 22 && vfr.fps < 23);
-  const clips = [1, 41, 89, 1].map((t, i) => ({
+  if (hevc) {
+    assert.deepEqual([vfr.width, vfr.height], [3840, 2160]);
+    console.log('4K HEVC mixed-rate source', vfr.width, vfr.height, vfr.fps);
+  }
+  const clips = (hevc ? [1, 5, 9, 1] : [1, 41, 89, 1]).map((t, i) => ({
     id: 'cut' + i,
     name: '片段' + i,
     kind: 'video',
@@ -168,5 +171,9 @@ try {
   assert.equal(existsSync(stopped.output + '.rendering.mp4'), false);
   console.log('PASS cancellation and output conflict did not block subsequent jobs');
 } finally {
+  // An assertion can leave renders active. Dismiss the quit guard in this isolated test only.
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 1 });
+  }).catch(() => {});
   await app.close();
 }

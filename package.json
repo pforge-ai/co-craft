@@ -1,6 +1,6 @@
 {
   "name": "cocraft",
-  "version": "0.6.1",
+  "version": "0.6.2-alpha.1",
   "private": true,
   "description": "A video creation, asset storyboard, and editing workbench for people and coding agents",
   "type": "module",
@@ -16,6 +16,8 @@
     "test:creator": "tsx scripts/creator-acceptance.ts",
     "test:performance": "node scripts/canvas-performance.mjs",
     "test:queue": "node scripts/render-queue.mjs",
+    "test:large-canvas": "node scripts/large-canvas.mjs",
+    "test:export-recovery": "node scripts/export-recovery.mjs",
     "test:cuts": "tsx scripts/cut-accuracy.ts",
     "test:video": "node scripts/video-workflow.mjs",
     "smoke": "tsx scripts/smoke.ts",

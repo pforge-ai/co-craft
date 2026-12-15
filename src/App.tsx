@@ -3761,6 +3761,10 @@ export function App() {
               setJobsOpen(false);
             })
           }
+          onRetryExport={(id) => void work('重新导出', async () => {
+            const job = await api<Job>('export.retry', { id });
+            notify('已将 v' + job.revision + ' 加入导出队列，完成后会在工程导出目录生成新文件。');
+          })}
           onResumeJob={(jobId) => void work('继续查询', () => api('generation.resume', { id: jobId }))}
           onCancelJob={(jobId) => void api('jobs.cancel', { id: jobId })}
         />

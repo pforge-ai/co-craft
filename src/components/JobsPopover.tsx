@@ -22,6 +22,7 @@ export interface JobsPopoverProps {
   onAddAssetToTimeline: (assetId: string) => void;
   onResumeJob: (jobId: string) => void;
   onCancelJob: (jobId: string) => void;
+  onRetryExport: (jobId: string) => void;
 }
 
 export function JobsPopover({
@@ -41,6 +42,7 @@ export function JobsPopover({
   onAddAssetToTimeline,
   onResumeJob,
   onCancelJob,
+  onRetryExport,
 }: JobsPopoverProps) {
   const visibleJobs =
     jobsScope === 'project'
@@ -54,6 +56,9 @@ export function JobsPopover({
 
   // Show the current render first and preserve FIFO order among queued exports.
   const active = visibleJobs.filter(j => j.status === 'running');
+  const retrying = new Set(visibleJobs
+    .filter(j => j.retryOf && (j.status === 'queued' || j.status === 'running'))
+    .map(j => j.retryOf));
   const waiting = visibleJobs.filter(j => j.status === 'queued').reverse();
   const finished = visibleJobs.filter(j => j.status !== 'running' && j.status !== 'queued');
   const listed = [...active, ...waiting, ...finished.slice(0, Math.max(0, 14 - active.length - waiting.length))];
@@ -138,6 +143,14 @@ export function JobsPopover({
                 </div>
               )}
               <div className="job-actions">
+                {j.status === 'failed' && j.type === 'export' && j.exportSettings && (
+                  isSameProject && j.projectPath === projectPath ? (
+                    <button disabled={retrying.has(j.id)} onClick={() => onRetryExport(j.id)}
+                      title="使用原成片版本、选段和尺寸，在工程导出目录生成新文件">
+                      {retrying.has(j.id) ? '已加入队列' : '按 v' + j.revision + ' 重新导出'}
+                    </button>
+                  ) : <span>打开原工程后可重新导出</span>
+                )}
                 {j.status === 'completed' && j.output && j.type === 'export' && (
                   <>
                     <button onClick={() => onOpenFile(j.id)}>

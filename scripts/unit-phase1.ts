@@ -2543,7 +2543,7 @@ assert.ok(
   assert.equal(localRes.addedModelCount, 1);
   assert.ok(localRes.nextSettings.models.some((m) => m.modelId === 'qwen3:8b'));
 
-  // Verify modular electron/ipc/* registers all 78 IPC methods with zero duplicates
+  // Verify modular electron/ipc/* registers all IPC methods with zero duplicates
   const { readFileSync, readdirSync } = await import('node:fs');
   const ipcDir = join(process.cwd(), 'electron', 'ipc');
   const ipcFiles = readdirSync(ipcDir).filter(
@@ -2561,11 +2561,12 @@ assert.ok(
     }
   }
   assert.deepEqual(duplicates, [], 'No duplicate IPC method keys across electron/ipc modules');
-  assert.equal(methodSet.size, 83, `Expected 83 IPC methods across domain modules, got ${methodSet.size}`);
+  assert.equal(methodSet.size, 84, `Expected 84 IPC methods across domain modules, got ${methodSet.size}`);
   for (const critical of [
     'boot',
     'project.edit',
     'media.relink',
+    'export.retry',
     'agent.start',
     'providers.inspect',
     'mediaStorage.test',

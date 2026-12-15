@@ -63,7 +63,7 @@ export class McpClientManager {
 
   constructor(
     private settings: SettingsStore,
-    private appVersion = '0.6.1',
+    private appVersion = '0.6.2-alpha.1',
   ) {}
 
   private fingerprint(c: McpServerConfig): string {

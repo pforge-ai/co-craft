@@ -1,0 +1,437 @@
+{
+  "date": "2026-12-15",
+  "viewport": [
+    1280,
+    800
+  ],
+  "source": "100 clips referencing one local video, 200 s at 30 fps",
+  "pan": "90 synthetic wheel events at 2px/frame; CDP Performance.TaskDuration (ms); RSS from Electron app.getAppMetrics() summed workingSetSize (MiB)",
+  "0.6.1": {
+    "runs": [
+      {
+        "readyMs": 903,
+        "firstCardMs": 123,
+        "initial": {
+          "zoom": 0.35,
+          "x": 233,
+          "y": -1088,
+          "cards": 100,
+          "visible": 30,
+          "first": "s36",
+          "dom": 5022,
+          "rssMiB": 861
+        },
+        "beforePan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -870,
+          "cards": 100,
+          "visible": 30,
+          "first": "s30",
+          "dom": 5022,
+          "rssMiB": 872
+        },
+        "pan": {
+          "elapsedMs": 1166,
+          "p95Ms": 16,
+          "over33": 0,
+          "taskMs": 577
+        },
+        "afterPan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 100,
+          "visible": 30,
+          "first": "s36",
+          "dom": 5022,
+          "rssMiB": 918
+        },
+        "playFrame": 75,
+        "closed": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 100,
+          "visible": 30,
+          "first": "s36",
+          "dom": 5022,
+          "rssMiB": 1013
+        },
+        "back": {
+          "zoom": 0.35,
+          "x": 120,
+          "y": 15,
+          "cards": 100,
+          "visible": 30,
+          "first": "s0",
+          "dom": 5125,
+          "rssMiB": 1044
+        }
+      },
+      {
+        "readyMs": 912,
+        "firstCardMs": 127,
+        "initial": {
+          "zoom": 0.35,
+          "x": 233,
+          "y": -1088,
+          "cards": 100,
+          "visible": 30,
+          "first": "s36",
+          "dom": 5022,
+          "rssMiB": 867
+        },
+        "beforePan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -870,
+          "cards": 100,
+          "visible": 30,
+          "first": "s30",
+          "dom": 5022,
+          "rssMiB": 876
+        },
+        "pan": {
+          "elapsedMs": 1179,
+          "p95Ms": 16,
+          "over33": 0,
+          "taskMs": 586
+        },
+        "afterPan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 100,
+          "visible": 30,
+          "first": "s36",
+          "dom": 5022,
+          "rssMiB": 921
+        },
+        "playFrame": 75,
+        "closed": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 100,
+          "visible": 30,
+          "first": "s36",
+          "dom": 5022,
+          "rssMiB": 1049
+        },
+        "back": {
+          "zoom": 0.35,
+          "x": 120,
+          "y": 15,
+          "cards": 100,
+          "visible": 30,
+          "first": "s0",
+          "dom": 5125,
+          "rssMiB": 1082
+        }
+      },
+      {
+        "readyMs": 953,
+        "firstCardMs": 127,
+        "initial": {
+          "zoom": 0.35,
+          "x": 233,
+          "y": -1088,
+          "cards": 100,
+          "visible": 30,
+          "first": "s36",
+          "dom": 5022,
+          "rssMiB": 862
+        },
+        "beforePan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -870,
+          "cards": 100,
+          "visible": 30,
+          "first": "s30",
+          "dom": 5022,
+          "rssMiB": 875
+        },
+        "pan": {
+          "elapsedMs": 1145,
+          "p95Ms": 15,
+          "over33": 0,
+          "taskMs": 545
+        },
+        "afterPan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 100,
+          "visible": 30,
+          "first": "s36",
+          "dom": 5022,
+          "rssMiB": 921
+        },
+        "playFrame": 74,
+        "closed": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 100,
+          "visible": 30,
+          "first": "s36",
+          "dom": 5022,
+          "rssMiB": 1051
+        },
+        "back": {
+          "zoom": 0.35,
+          "x": 120,
+          "y": 15,
+          "cards": 100,
+          "visible": 30,
+          "first": "s0",
+          "dom": 5125,
+          "rssMiB": 1082
+        }
+      }
+    ],
+    "switchAndPlay": [
+      {
+        "rssMiB": 1148,
+        "dom": 5027,
+        "cards": 100
+      },
+      {
+        "rssMiB": 1148,
+        "dom": 5027,
+        "cards": 100
+      },
+      {
+        "rssMiB": 1150,
+        "dom": 5027,
+        "cards": 100
+      },
+      {
+        "rssMiB": 1145,
+        "dom": 5027,
+        "cards": 100
+      },
+      {
+        "rssMiB": 1147,
+        "dom": 5027,
+        "cards": 100
+      }
+    ]
+  },
+  "0.6.2-alpha.1": {
+    "runs": [
+      {
+        "readyMs": 3698,
+        "firstCardMs": 77,
+        "initial": {
+          "zoom": 0.35,
+          "x": 233,
+          "y": 55.4,
+          "cards": 30,
+          "visible": 24,
+          "first": "s0",
+          "dom": 2992,
+          "rssMiB": 835
+        },
+        "beforePan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -870,
+          "cards": 42,
+          "visible": 30,
+          "first": "s30",
+          "dom": 3340,
+          "rssMiB": 848
+        },
+        "pan": {
+          "elapsedMs": 1145,
+          "p95Ms": 15,
+          "over33": 0,
+          "taskMs": 156
+        },
+        "afterPan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 42,
+          "visible": 30,
+          "first": "s36",
+          "dom": 3340,
+          "rssMiB": 873
+        },
+        "playFrame": 74,
+        "closed": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 42,
+          "visible": 30,
+          "first": "s36",
+          "dom": 3340,
+          "rssMiB": 980
+        },
+        "back": {
+          "zoom": 0.35,
+          "x": 120,
+          "y": 15,
+          "cards": 36,
+          "visible": 30,
+          "first": "s0",
+          "dom": 3269,
+          "rssMiB": 1001
+        }
+      },
+      {
+        "readyMs": 829,
+        "firstCardMs": 65,
+        "initial": {
+          "zoom": 0.35,
+          "x": 233,
+          "y": 55.4,
+          "cards": 30,
+          "visible": 24,
+          "first": "s0",
+          "dom": 2992,
+          "rssMiB": 830
+        },
+        "beforePan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -870,
+          "cards": 42,
+          "visible": 30,
+          "first": "s30",
+          "dom": 3340,
+          "rssMiB": 844
+        },
+        "pan": {
+          "elapsedMs": 1134,
+          "p95Ms": 15,
+          "over33": 0,
+          "taskMs": 155
+        },
+        "afterPan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 42,
+          "visible": 30,
+          "first": "s36",
+          "dom": 3340,
+          "rssMiB": 874
+        },
+        "playFrame": 74,
+        "closed": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 42,
+          "visible": 30,
+          "first": "s36",
+          "dom": 3340,
+          "rssMiB": 948
+        },
+        "back": {
+          "zoom": 0.35,
+          "x": 120,
+          "y": 15,
+          "cards": 36,
+          "visible": 30,
+          "first": "s0",
+          "dom": 3269,
+          "rssMiB": 970
+        }
+      },
+      {
+        "readyMs": 832,
+        "firstCardMs": 67,
+        "initial": {
+          "zoom": 0.35,
+          "x": 233,
+          "y": 55.4,
+          "cards": 30,
+          "visible": 24,
+          "first": "s0",
+          "dom": 2992,
+          "rssMiB": 832
+        },
+        "beforePan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -870,
+          "cards": 42,
+          "visible": 30,
+          "first": "s30",
+          "dom": 3340,
+          "rssMiB": 845
+        },
+        "pan": {
+          "elapsedMs": 1141,
+          "p95Ms": 15,
+          "over33": 0,
+          "taskMs": 157
+        },
+        "afterPan": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 42,
+          "visible": 30,
+          "first": "s36",
+          "dom": 3340,
+          "rssMiB": 875
+        },
+        "playFrame": 74,
+        "closed": {
+          "zoom": 0.35,
+          "x": 170,
+          "y": -1050,
+          "cards": 42,
+          "visible": 30,
+          "first": "s36",
+          "dom": 3340,
+          "rssMiB": 991
+        },
+        "back": {
+          "zoom": 0.35,
+          "x": 120,
+          "y": 15,
+          "cards": 36,
+          "visible": 30,
+          "first": "s0",
+          "dom": 3269,
+          "rssMiB": 1015
+        }
+      }
+    ],
+    "switchAndPlay": [
+      {
+        "rssMiB": 1102,
+        "dom": 2359,
+        "cards": 8
+      },
+      {
+        "rssMiB": 1097,
+        "dom": 2359,
+        "cards": 8
+      },
+      {
+        "rssMiB": 1102,
+        "dom": 2359,
+        "cards": 8
+      },
+      {
+        "rssMiB": 1100,
+        "dom": 2359,
+        "cards": 8
+      },
+      {
+        "rssMiB": 1094,
+        "dom": 2359,
+        "cards": 8
+      }
+    ]
+  }
+}

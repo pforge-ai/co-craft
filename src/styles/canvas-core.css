@@ -459,6 +459,10 @@
 .cc-node.text-note {
   width: 280px;
 }
+/* Returning to a row should not replay card creation animations. */
+.cc-world[data-windowed] .cc-node.shot {
+  animation: none;
+}
 .cc-node.shot {
   width: 288px;
 }

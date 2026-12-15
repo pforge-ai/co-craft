@@ -54,6 +54,8 @@ export interface CanvasShotCardProps {
   wireTarget: boolean;
   upstreamEntities: readonly VaultItem[];
   activeVarByEnt: Record<string, string>;
+  comparing: boolean;
+  setComparing: (open: boolean) => void;
   takeMenuOpen: boolean;
   activeJob?: Job;
   justCompleted?: boolean;
@@ -104,6 +106,8 @@ export const CanvasShotCard = React.memo(function CanvasShotCard({
   wireTarget,
   upstreamEntities,
   activeVarByEnt,
+  comparing,
+  setComparing,
   takeMenuOpen,
   activeJob,
   justCompleted = false,
@@ -134,7 +138,6 @@ export const CanvasShotCard = React.memo(function CanvasShotCard({
   onCancelJob,
   onEdit,
 }: CanvasShotCardProps) {
-  const [comparing,setComparing]=useState(false);
   const [thumbHovered, setThumbHovered] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const canPreview = shot.compositeClips.some(c => c.kind === 'video' && c.props.freezeFrame === undefined);

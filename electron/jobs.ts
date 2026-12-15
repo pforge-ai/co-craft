@@ -6,10 +6,19 @@ import { existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { dir as compositorDir } from '@remotion/compositor-darwin-arm64';
 import { atomicJSON, readJSON } from './store';
+import { hashFile } from './media';
 import type { Project, Job, EditOperation, FontEntry } from '../src/core/types';
 import { uid, clone, newClip, durationOf, timecode } from '../src/core/project';
 import type { MediaServer } from './server';
 import type { OffscreenCaptureService } from './offscreen-capture';
+
+function interruptExport(job: Job) {
+  job.status = 'failed';
+  job.stage = '已中断';
+  job.error = job.exportSettings
+    ? '退出时中断，可按原版本重新导出'
+    : '应用关闭时导出中断，可重新导出';
+}
 
 export class JobService {
   jobs: Job[] = [];
@@ -54,11 +63,10 @@ export class JobService {
         } else if (job.remote) {
           job.error = '应用已停止等待。可以用原任务编号继续查询';
           job.stage = '可恢复查询';
+        } else if (job.type === 'export') {
+          interruptExport(job);
         } else {
-          job.error =
-            job.type === 'export'
-              ? '应用关闭时导出中断，可重新导出'
-              : '应用关闭时请求中断。再次提交前请核对服务商记录';
+          job.error = '应用关闭时请求中断。再次提交前请核对服务商记录';
           job.stage = '已中断';
         }
       }
@@ -336,6 +344,7 @@ export class JobService {
       silent?: boolean;
       preferOffscreenVideo?: boolean;
       projectPath?: string;
+      retryOf?: string;
     } = {},
   ): Promise<Job> {
     await mkdir(join(output, '..'), { recursive: true });
@@ -346,6 +355,8 @@ export class JobService {
       this.jobs.some((j) => j.output === output && (j.status === 'queued' || j.status === 'running'))
     )
       throw new Error('已有作业正在写入此文件，请使用新文件名');
+    if (options.retryOf && this.jobs.some(j => j.retryOf === options.retryOf && (j.status === 'queued' || j.status === 'running')))
+      throw new Error('该版本已经在重新导出');
     const fullExport = !options.still && !(this.capture && options.preferOffscreenVideo);
     const seq = project.sequences.find((s) => s.id === sequenceId);
     if (!seq) throw new Error('成片不存在');
@@ -361,6 +372,10 @@ export class JobService {
       name: `${seq.name} · v${project.revision}`,
       type: 'export',
       exportLabel,
+      exportSettings: fullExport && !silent && options.projectPath
+        ? { sequenceId, scale: options.scale ?? 1, frameRange: range }
+        : undefined,
+      retryOf: options.retryOf,
       status: fullExport ? 'queued' : 'running',
       progress: 0,
       stage: fullExport ? '排队中 · 等待上一份成片导出' : options.still ? '生成预览帧' : '准备 GPU 录制',
@@ -438,6 +453,18 @@ export class JobService {
       if (!silent && fullExport) await this.persist();
       if (this.shuttingDown || job.status !== 'running') return;
       if (existsSync(output)) throw new Error('导出文件已存在，请使用新文件名');
+      if (options.retryOf) {
+        job.stage = '核对原版本素材';
+        this.onChange(this.jobs);
+        const used = new Set(seq.clips.map(c => c.assetId));
+        for (const asset of project.assets) {
+          if (!used.has(asset.id) || !asset.sha256 || !asset.path) continue;
+          if (this.shuttingDown || job.status !== 'running') return;
+          const file = await hashFile(asset.path).catch(() => null);
+          if (file?.sha256 !== asset.sha256)
+            throw new Error('原素材「' + asset.name + '」已更改或丢失，请恢复原文件后重试');
+        }
+      }
       const hasBundle = existsSync(join(this.renderDir, 'index.html'));
       const unpackedCompositorDir = compositorDir.replace('app.asar/', 'app.asar.unpacked/');
       const binariesDirectory = existsSync(join(process.resourcesPath || '', 'media-tools', 'ffmpeg'))
@@ -449,6 +476,7 @@ export class JobService {
         ? (await this.getFonts()).filter((f) => Boolean(f.urlPath))
         : undefined;
       if (this.shuttingDown || job.status !== 'running') return;
+      const scope = this.media.bindRenderScope(project.assets, options.projectPath);
       const payload = {
         type: 'render',
         serveUrl: hasBundle ? this.media.origin + '/render/index.html' : undefined,
@@ -461,18 +489,17 @@ export class JobService {
         props: {
           project,
           sequenceId,
-          mediaOrigin: this.media.origin,
+          mediaOrigin: scope.origin,
           ...(loadedFonts?.length ? { fonts: loadedFonts } : {}),
         },
         binariesDirectory,
         output,
         ...options,
       };
-      const registered = this.media.register(project.assets);
       try {
         await this.runWorker(job, payload, silent);
       } finally {
-        this.media.unregisterRenderAssets(registered);
+        scope.release();
         await this.cleanupCancelledRender(job);
       }
       if (!silent) await this.persist();
@@ -540,6 +567,9 @@ export class JobService {
 
   async shutdownWorkers() {
     this.shuttingDown = true;
+    // Revoke running jobs before worker exit callbacks can mislabel a deliberate quit as a render failure.
+    const interrupted = this.jobs.filter(j => j.exportSettings && (j.status === 'queued' || j.status === 'running'));
+    for (const job of interrupted) interruptExport(job);
     this.renderQueue.clear();
     this.capture?.dispose();
     for (const [id, worker] of this.processes.entries()) {
@@ -554,6 +584,8 @@ export class JobService {
       }
     }
     this.processes.clear();
+    if (interrupted.length) await this.persist();
+    else await this.writes;
   }
 
   private async cleanupCancelledRender(job: Job) {
